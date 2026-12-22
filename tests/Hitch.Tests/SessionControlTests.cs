@@ -158,7 +158,7 @@ public sealed class SessionControlTests
     }
 
     [Fact]
-    public void UserControlKeysCanClearTheHalfTypedLineAndForceOverridesIt()
+    public void CtrlCAndEnterClearTheHalfTypedLineAndForceOverridesIt()
     {
         var rig = new Rig();
         rig.Type("rm ");
@@ -171,6 +171,11 @@ public sealed class SessionControlTests
         second.Type("rm ");
         Assert.False(second.Send("C-u").Ok);
         Assert.True(second.Control.Handle(new PipeRequest("send-keys", ["C-u"], Force: true)).Response.Ok);
+        second.Prompt(Cwd);
+        Assert.False(second.Send("Enter").Ok);
+        second.Type("\x15");
+        Assert.False(second.Send("Enter").Ok);
+        second.Type("\r");
         second.Prompt(Cwd);
         Assert.True(second.Send("Enter").Ok);
 
@@ -204,13 +209,13 @@ public sealed class SessionControlTests
     public void Win32EnterThroughForwardKeyboardStartsActivity()
     {
         var rig = new Rig();
-        rig.Control.ForwardKeyboard("\x1b[13;28;13;1;0;0_"u8, () => false, () => { });
+        rig.Control.ForwardKeyboard("\x1b[13;0;13;1;0;0_"u8, () => false, () => { });
 
         Assert.True(rig.Ask("status").CommandRunning);
     }
 
     [Fact]
-    public void AgentClearIsNotUndoneByNextKeyboardReply()
+    public void AgentCtrlUDoesNotClearTheUserLine()
     {
         var rig = new Rig();
         rig.Type("rm ");
@@ -218,7 +223,10 @@ public sealed class SessionControlTests
         Assert.False(rig.Send("C-u").Ok);
         Assert.True(rig.Control.Handle(new PipeRequest("send-keys", ["C-u"], Force: true)).Response.Ok);
         rig.Control.ForwardKeyboard("\u001b[I"u8, () => false, () => { });
+        Assert.False(rig.Send("echo agent").Ok);
 
+        rig.Type("\x03");
+        rig.Prompt(Cwd);
         Assert.True(rig.Send("echo agent").Ok);
     }
 

@@ -33,6 +33,16 @@ public sealed class UserInputTrackerTests
     }
 
     [Fact]
+    public void BracketedPasteControlCAndControlUAreTextNotClearKeys()
+    {
+        var tracker = new UserInputTracker();
+        tracker.Process("\x1b[200~"u8, false);
+
+        Assert.False(tracker.Process("\x03\x15\x1b[201~"u8, false));
+        Assert.True(tracker.Pending);
+    }
+
+    [Fact]
     public void Win32InputModeUsesKeyDownAndUnicodeCharacter()
     {
         var tracker = new UserInputTracker();
@@ -41,11 +51,11 @@ public sealed class UserInputTrackerTests
         tracker.Process("\x1b[65;30;97;1;0;0_"u8, false);
         Assert.True(tracker.Pending);
 
-        Assert.True(tracker.Process("\x1b[13;28;13;1;0;0_"u8, false));
+        Assert.True(tracker.Process("\x1b[13;0;13;1;0;0_"u8, false));
         Assert.False(tracker.Pending);
         tracker.Process("text"u8, false);
         tracker.Process("\x1b[17;45;21;1;0;0_"u8, false);
-        Assert.False(tracker.Pending);
+        Assert.True(tracker.Pending);
     }
 
     [Fact]
@@ -59,7 +69,15 @@ public sealed class UserInputTrackerTests
         tracker.Process("\x1bO"u8, false);
         tracker.Process("P"u8, false);
         Assert.False(tracker.Pending);
-        Assert.True(tracker.Process("\x1b\r"u8, false));
+        Assert.False(tracker.Process("\x1b\r"u8, false));
+        Assert.True(tracker.Pending);
+        tracker.Clear();
+        tracker.Process("\x1b"u8, false);
+        Assert.True(tracker.Process("\r"u8, false));
+
+        tracker.Clear();
+        Assert.False(tracker.Process("\x1b\n"u8, false));
+        Assert.True(tracker.Pending);
     }
 
     [Fact]
@@ -72,7 +90,7 @@ public sealed class UserInputTrackerTests
         tracker.Clear();
 
         tracker.Process("\x1b]0;title"u8, false); // plausible OSC opener
-        Assert.False(tracker.Process("\x15"u8, false)); // Ctrl+U escapes string state and clears
+        Assert.False(tracker.Process("\x15"u8, false)); // Ctrl+U escapes string state but does not clear
         tracker.Process("typed"u8, false);
         Assert.True(tracker.Pending);
     }
@@ -179,6 +197,70 @@ public sealed class UserInputTrackerTests
         AssertCtrlO("\x1b[111;5u"u8);
         AssertCtrlO("\x1b[111;133u"u8);
         AssertCtrlO("\x1b[15;1u"u8);
+    }
+
+    [Fact]
+    public void ControlUNeverSetsOrClearsPendingAcrossEncodings()
+    {
+        byte[][] encodings =
+        [
+            [(byte)21],
+            Encoding.ASCII.GetBytes("\x1b[17;45;21;1;0;0_"),
+            Encoding.ASCII.GetBytes("\x1b[27;5;21~"),
+            Encoding.ASCII.GetBytes("\x1b[27;5;117~"),
+            Encoding.ASCII.GetBytes("\x1b[21;5u"),
+            Encoding.ASCII.GetBytes("\x1b[117;5u"),
+            Encoding.ASCII.GetBytes("\x1b[21;1u")
+        ];
+
+        foreach (var bytes in encodings)
+        {
+            var tracker = new UserInputTracker();
+            tracker.Process(bytes, false);
+            Assert.False(tracker.Pending);
+            tracker.Process("typed"u8, false);
+            tracker.Process(bytes, false);
+            Assert.True(tracker.Pending);
+        }
+    }
+
+    [Fact]
+    public void ModifiedWin32EnterDoesNotSubmitAndLeavesPendingInput()
+    {
+        foreach (var controlState in new[] { 0x10, 0x2, 0x8 })
+        foreach (var character in new[] { 10, 13 })
+        {
+            var tracker = new UserInputTracker();
+            tracker.Process("typed"u8, false);
+            Assert.False(tracker.Process(Encoding.ASCII.GetBytes(
+                $"\x1b[13;{controlState};{character};1;0;0_"), false));
+            Assert.True(tracker.Pending);
+        }
+    }
+
+    [Fact]
+    public void OnlyUnmodifiedEnterClearsPendingInputAcrossKeyProtocols()
+    {
+        foreach (var character in new[] { 10, 13 })
+        {
+            var tracker = new UserInputTracker();
+            tracker.Process("typed"u8, false);
+            Assert.True(tracker.Process(new[] { (byte)character }, false));
+            Assert.False(tracker.Pending);
+        }
+
+        foreach (var modifier in new[] { 2, 3, 5 })
+        foreach (var sequence in new[]
+                 {
+                     $"\x1b[27;{modifier};13~",
+                     $"\x1b[13;{modifier}u"
+                 })
+        {
+            var tracker = new UserInputTracker();
+            tracker.Process("typed"u8, false);
+            Assert.False(tracker.Process(Encoding.ASCII.GetBytes(sequence), false));
+            Assert.True(tracker.Pending);
+        }
     }
 
     [Fact]

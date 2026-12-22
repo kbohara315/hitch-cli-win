@@ -63,7 +63,11 @@ internal sealed class UserInputTracker
             else if (b < 0x20)
             {
                 state = State.Ground;
-                TrackCharacter(b, track, ref submitted);
+                if (b is (byte)'\r' or (byte)'\n')
+                {
+                    if (track) _pending = true;
+                }
+                else TrackCharacter(b, track, ref submitted);
             }
             return;
         }
@@ -73,7 +77,11 @@ internal sealed class UserInputTracker
             else if (b < 0x20)
             {
                 state = State.Ground;
-                TrackCharacter(b, track, ref submitted);
+                if (b is (byte)'\r' or (byte)'\n')
+                {
+                    if (track) _pending = true;
+                }
+                else TrackCharacter(b, track, ref submitted);
             }
             else state = State.String;
             return;
@@ -91,6 +99,10 @@ internal sealed class UserInputTracker
             };
             csi.Clear();
             if (state == State.Ground && (b is (byte)'_' or (byte)'.')) TrackCharacter(b, track, ref submitted);
+            else if (state == State.Ground && (b is (byte)'\r' or (byte)'\n'))
+            {
+                if (track) _pending = true;
+            }
             else if (state == State.Ground && b < 0x20) TrackCharacter(b, track, ref submitted);
             return;
         }
@@ -115,8 +127,7 @@ internal sealed class UserInputTracker
         if (b == 0x1b) { state = State.Escape; return; }
         if (paste)
         {
-            if (b is 3 or 21) _pending = false;
-            else if (track && b is not (byte)'\r' and not (byte)'\n') _pending = true;
+            if (track && b is not (byte)'\r' and not (byte)'\n') _pending = true;
             return;
         }
         TrackCharacter(b, track, ref submitted);
@@ -124,7 +135,7 @@ internal sealed class UserInputTracker
 
     private void TrackCharacter(int character, bool track, ref bool submitted)
     {
-        if (character is 3 or 21) _pending = false; // Ctrl+C, Ctrl+U
+        if (character == 3) _pending = false; // Ctrl+C
         else if (track && (character is 14 or 16 or 18 or 25)) _pending = true; // history/restore: Ctrl+N/P/R/Y
         else if (track && character == 15)
         {
@@ -152,6 +163,12 @@ internal sealed class UserInputTracker
         {
             var parts = sequence.Split(';');
             if (!down) return false;
+            if ((character is 10 or 13) && int.TryParse(parts[1], out var controlState)
+                && (controlState & 0x1f) != 0)
+            {
+                if (track) _pending = true;
+                return false;
+            }
             if (character != 0) return ProcessDecodedCharacter(character, track);
             if (track && (parts[0] is "33" or "34" or "38" or "40")) _pending = true;
             return false;
@@ -161,8 +178,10 @@ internal sealed class UserInputTracker
         {
             if (modifier > 0) modifier = ((modifier - 1) & ~(64 | 128)) + 1;
             if (track && (code is 5 or 6)) { _pending = true; return false; }
-            if (modifier == 5 && (code is 3 or 21 or 99 or 117)) { _pending = false; return false; } // Ctrl+C/U in modifyOtherKeys or kitty form
+            if (modifier == 5 && (code is 21 or 117)) return false; // Ctrl+U does not prove the line was cleared.
+            if (modifier == 5 && (code is 3 or 99)) { _pending = false; return false; } // Ctrl+C in modifyOtherKeys or kitty form
             if (modifier == 5 && (code is 15 or 111)) { if (track) _pending = true; return track; }
+            if ((code is 10 or 13) && modifier != 1) { if (track) _pending = true; return false; }
             if (modifier == 5 && (code is 14 or 16 or 18 or 25 or 110 or 112 or 114 or 121))
             { if (track) _pending = true; return false; }
             if (modifier == 3 && (code is 46 or 95)) { if (track) _pending = true; return false; } // Alt+. and Alt+_
@@ -190,7 +209,8 @@ internal sealed class UserInputTracker
 
     private bool TrackKeyCode(int code, bool track)
     {
-        if (code is 3 or 21) { _pending = false; return false; }
+        if (code == 3) { _pending = false; return false; }
+        if (code == 21) return false;
         if (code == 15) { if (track) _pending = true; return track; }
         if (code is 14 or 16 or 18 or 25 or 110 or 112 or 114 or 121)
         { if (track) _pending = true; return false; }
