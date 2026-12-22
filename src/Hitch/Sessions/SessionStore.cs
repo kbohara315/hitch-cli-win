@@ -134,8 +134,12 @@ public sealed class SessionStore
     internal static bool IsPastStartupGracePeriod(DateTime lastWriteUtc, DateTime nowUtc) =>
         lastWriteUtc < nowUtc - IncompleteRecordGracePeriod;
 
+    // On Unix a failed probe alone is not proof of death: macOS/BSD return ECONNREFUSED on a full
+    // listen backlog, so a busy live host still passes the PID check (which a PID namespace cannot see).
     private static bool IsLive(SessionRecord record) =>
-        OperatingSystem.IsWindows() ? IsSameRunningProcess(record) : IsSocketListening(record.PipeName);
+        OperatingSystem.IsWindows()
+            ? IsSameRunningProcess(record)
+            : IsSocketListening(record.PipeName) || IsSameRunningProcess(record);
 
     // A probe never hangs and never treats an inconclusive failure as death: only a missing socket
     // or a refused connect proves the host is gone. Permission errors (e.g. a sandbox) stay alive.

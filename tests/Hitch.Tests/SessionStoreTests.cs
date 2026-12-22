@@ -78,6 +78,25 @@ public sealed class SessionStoreTests : IDisposable
     }
 
     [Fact]
+    public void RunningProcessPidKeepsSessionLiveWhenSocketProbeFails()
+    {
+        var store = Store;
+        foreach (var (id, listenThenClose) in new[] { ("1", false), ("2", true) })
+        {
+            var address = ControlChannel.AddressFor(id, store.SessionDirectory(id));
+            var record = new SessionRecord(id, Environment.ProcessId, "bash", _root, address, OwnStart);
+            store.Save(record);
+            if (listenThenClose && !OperatingSystem.IsWindows())
+                ListenOnUnix(address)!.Dispose(); // stale socket: connect refused
+            Assert.Equal(record, store.Find(id));
+        }
+
+        Assert.Equal(2, store.ListLive().Count);
+        Assert.Equal("3", store.AllocateId()); // neither live session is pruned
+        Assert.Equal(2, store.ListLive().Count);
+    }
+
+    [Fact]
     public async Task ProbeToleratedByServingHostAndHostStaysLive()
     {
         if (OperatingSystem.IsWindows()) return;
