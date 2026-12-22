@@ -48,7 +48,8 @@ public sealed class SessionStoreTests : IDisposable
         if (OperatingSystem.IsWindows()) return;
         var store = Store;
         var address = ControlChannel.AddressFor("1", store.SessionDirectory("1"));
-        var record = new SessionRecord("1", int.MaxValue, "bash", _root, address, OwnStart);
+        // Recorded path may come from another mount; liveness must probe the session's own directory.
+        var record = new SessionRecord("1", int.MaxValue, "bash", _root, "/different-mount/1/control.sock", OwnStart);
         store.Save(record);
         using var listener = ListenOnUnix(address);
 

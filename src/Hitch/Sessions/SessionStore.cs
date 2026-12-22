@@ -91,7 +91,7 @@ public sealed class SessionStore
                 continue;
             }
 
-            if (IsLive(record))
+            if (IsLive(record, directory))
                 live.Add(record);
             else if (prune)
                 TryDeleteDirectory(directory);
@@ -136,10 +136,11 @@ public sealed class SessionStore
 
     // On Unix a failed probe alone is not proof of death: macOS/BSD return ECONNREFUSED on a full
     // listen backlog, so a busy live host still passes the PID check (which a PID namespace cannot see).
-    private static bool IsLive(SessionRecord record) =>
+    // Probe the session's own directory, not the recorded path, which may be from a different mount.
+    private static bool IsLive(SessionRecord record, string sessionDirectory) =>
         OperatingSystem.IsWindows()
             ? IsSameRunningProcess(record)
-            : IsSocketListening(record.PipeName) || IsSameRunningProcess(record);
+            : IsSocketListening(Path.Combine(sessionDirectory, "control.sock")) || IsSameRunningProcess(record);
 
     // A probe never hangs and never treats an inconclusive failure as death: only a missing socket
     // or a refused connect proves the host is gone. Permission errors (e.g. a sandbox) stay alive.
