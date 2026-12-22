@@ -99,6 +99,8 @@ hitch.exe kill <session-id>
 
 If the user has a half-typed line in a session, every agent key is refused there, `C-c` included, and the user's text is left alone. Do not get around this with `--force`, `C-c` or `C-u`: ask the user or use another session. A busy refusal, while a command runs, shows that command and its last lines. Typeahead protection does not apply on Windows.
 
+Limits: text typed inside a nested shell, an ssh session or a REPL is not tracked, so `C-c` and `C-u` still go through while that program runs. In shells without a prompt hook, a single key typed into a builtin prompt can cause refusals until the next Enter. In PSReadLine and cmd, clearing the line with Esc leaves the session marked as half-typed until Enter or Ctrl+C.
+
 Use `send-keys` for keys such as `C-c`, for restarting servers, and for answering a running program with `--force`. `send-keys --wait` accepts one submission unless `--force` is given; without `Enter` it reports `typed, not submitted`.
 
 Run `hitch.exe setup` for an explicit, confirmed installation of the PowerShell profiles and CMD wrapper. Setup backs up modified files and adds its wrapper directory to the user PATH; `hitch.exe setup --yes` skips only the confirmation prompt. The built-in `hitch.exe --skill` prints agent instructions. Install the agent skill separately with `hitch setup skill`.
