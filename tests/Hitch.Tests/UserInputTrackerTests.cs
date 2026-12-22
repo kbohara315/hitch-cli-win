@@ -63,6 +63,76 @@ public sealed class UserInputTrackerTests
     }
 
     [Fact]
+    public void StringEscapesNeedPlausibleSameReadOpenersAndControlsReleaseThem()
+    {
+        var tracker = new UserInputTracker();
+        tracker.Process("\x1bP"u8, false);
+        tracker.Process("7x"u8, false); // a split escape cannot open DCS and trap the line
+        Assert.True(tracker.Pending);
+        tracker.Clear();
+
+        tracker.Process("\x1b]0;title"u8, false); // plausible OSC opener
+        Assert.False(tracker.Process("\x15"u8, false)); // Ctrl+U escapes string state and clears
+        tracker.Process("typed"u8, false);
+        Assert.True(tracker.Pending);
+    }
+
+    [Fact]
+    public void ProgramInputDoesNotLeaveParserEscapeStateBehind()
+    {
+        var tracker = new UserInputTracker();
+        tracker.Process("\x1b"u8, false);
+        tracker.Process("program"u8, true);
+        tracker.Process("x"u8, false);
+        Assert.True(tracker.Pending);
+    }
+
+    [Fact]
+    public void AltAndCsiEditingKeysDoNotCreateFalsePendingLines()
+    {
+        var tracker = new UserInputTracker();
+        tracker.Process("\u001ba\x1b[1~\x1b[3~\x1b[5~\x1b[6~\x1b[15~"u8, false);
+        Assert.False(tracker.Pending);
+        tracker.Process("\x1b.\x1b_"u8, false);
+        Assert.True(tracker.Pending);
+    }
+
+    [Fact]
+    public void ControlHistoryAndKittyModifiedKeysUpdatePendingState()
+    {
+        var tracker = new UserInputTracker();
+        foreach (var control in new byte[] { 16, 14, 18, 25 })
+        {
+            tracker.Clear();
+            tracker.Process(new[] { control }, false);
+            Assert.True(tracker.Pending);
+        }
+
+        tracker.Process("\x1b[27;5;99~"u8, false);
+        Assert.False(tracker.Pending);
+        tracker.Process("typed"u8, false);
+        tracker.Process("\x1b[99;5u"u8, false);
+        Assert.False(tracker.Pending);
+        tracker.Process("typed"u8, false);
+        tracker.Process("\x1b[117;5u"u8, false);
+        Assert.False(tracker.Pending);
+        tracker.Process("typed"u8, false);
+        Assert.True(tracker.Process("\x1b[27;1;13~"u8, false));
+        Assert.True(tracker.Process("\x1b[13u"u8, false));
+    }
+
+    [Fact]
+    public void Win32DecodedCharactersUseTheSameCsiReplyParser()
+    {
+        static byte[] Key(int unicode) => Encoding.ASCII.GetBytes($"\x1b[0;0;{unicode};1;0;0_");
+        var tracker = new UserInputTracker();
+        foreach (var character in "\x1b[12;4R")
+            tracker.Process(Key(character), false);
+
+        Assert.False(tracker.Pending);
+    }
+
+    [Fact]
     public void InputToHookedRunningProgramIsNotCounted()
     {
         var tracker = new UserInputTracker();

@@ -353,6 +353,24 @@ internal sealed unsafe class UnixTerminal : IManagedTerminal
         catch { return new(null, null, false); }
     }
 
+    public bool ShouldSkipInputTracking(bool hookedCommandPending)
+    {
+        // shortcut: foreground-group plus ICANON is a heuristic; canonical programs can consume Ctrl+D, and raw-mode exits can leave typeahead.
+        try
+        {
+            int fd = _master;
+            if (_ended || fd < 0) return false;
+            int pg = tcgetpgrp(fd);
+            if (pg <= 0) return false;
+            byte* attributes = stackalloc byte[TermiosBytes];
+            if (tcgetattr(fd, attributes) != 0) return false;
+            uint localFlags = *(uint*)(attributes + 12);
+            uint canonical = IsMac ? 0x100u : 0x2u;
+            return (localFlags & canonical) == 0 && (pg != _pid || hookedCommandPending);
+        }
+        catch { return false; }
+    }
+
     private string? ShellCwd()
     {
         if (!IsMac) return ReadLink($"/proc/{_pid}/cwd");

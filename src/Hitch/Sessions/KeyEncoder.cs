@@ -36,11 +36,6 @@ public static class KeyEncoder
     public static bool StartsWithInterrupt(IReadOnlyList<string> keys) =>
         keys.Count > 0 && keys[0].Equals("C-c", StringComparison.OrdinalIgnoreCase);
 
-    public static bool AffectsCommandLine(IReadOnlyList<string> keys) =>
-        keys.Any(key => !key.StartsWith("C-", StringComparison.OrdinalIgnoreCase)
-            || key.Equals("C-m", StringComparison.OrdinalIgnoreCase)
-            || key.Equals("C-j", StringComparison.OrdinalIgnoreCase));
-
     private static bool IsNamedKey(string key) => key is "Enter" or "C-m" or "Tab" or "Escape" or "Esc"
         or "Space" or "Backspace" or "BSpace" || key.StartsWith("C-", StringComparison.OrdinalIgnoreCase) && key.Length == 3;
 }

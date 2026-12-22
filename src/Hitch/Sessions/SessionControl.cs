@@ -7,6 +7,7 @@ internal sealed class SessionControl(string sessionId, ActivityMonitor activity,
     Action<byte[]> writeInput, Action stop)
 {
     private const int DefaultTail = 80;
+    private const int OutputTailCharacters = 2000;
     // Past this many chars the JSON may approach the frame limit (6 bytes per char at worst), so measure it.
     private const int MeasureAbove = 100_000;
     private readonly object _inputGate = new();
@@ -43,7 +44,7 @@ internal sealed class SessionControl(string sessionId, ActivityMonitor activity,
                     var recent = transcript.Tail(request.Tail ?? DefaultTail);
                     var nl = Environment.NewLine;
                     var running = state.CommandRunning ? $"running: {state.ActiveCommand}" : "idle";
-                    var active = state.CommandRunning ? transcript.CommandTail(5) : string.Empty;
+                    var active = state.CommandRunning ? BoundOutputTail(transcript.CommandTail(5)) : string.Empty;
                     if (active.Length > 0 && recent.Contains(active, StringComparison.Ordinal)) active = string.Empty;
                     var head = $"session: {sessionId}{nl}cwd: {state.WorkingDirectory}{nl}command: {running}"
                                + (active.Length > 0 ? $"{nl}--- active output ---{nl}{active}" : string.Empty);
@@ -77,20 +78,19 @@ internal sealed class SessionControl(string sessionId, ActivityMonitor activity,
         lock (_inputGate)
         {
             var state = activity.Snapshot();
+            if (_userInput.Pending && !request.Force)
+                return new PipeResponse(false,
+                    "The user has a half-typed line in this session. Do not send keys to this session.",
+                    SessionId: sessionId, WorkingDirectory: state.WorkingDirectory, CommandRunning: state.CommandRunning);
             if (state.CommandRunning && !request.Force
                 && !KeyEncoder.IsControlOnly(keys) && !KeyEncoder.StartsWithInterrupt(keys))
             {
-                var tail = transcript.CommandTail(5);
+                var tail = BoundOutputTail(transcript.CommandTail(5));
                 var message = $"'{state.ActiveCommand}' is running. Use --force only to answer that program.";
                 if (tail.Length > 0) message += $"{Environment.NewLine}--- recent output ---{Environment.NewLine}{tail}";
                 return new PipeResponse(false, message, SessionId: sessionId, WorkingDirectory: state.WorkingDirectory,
                     CommandRunning: true);
             }
-            if (_userInput.Pending && !request.Force && KeyEncoder.AffectsCommandLine(keys))
-                return new PipeResponse(false,
-                    "The user has a half-typed line in this session. Ask the user or use another session.",
-                    SessionId: sessionId, WorkingDirectory: state.WorkingDirectory, CommandRunning: state.CommandRunning);
-
             position = transcript.Position;
             activity.InputSent(encoded);
             if (encoded.Any(b => b is (byte)'\r' or (byte)'\n' or 3 or 21)) _userInput.Clear();
@@ -100,12 +100,12 @@ internal sealed class SessionControl(string sessionId, ActivityMonitor activity,
     }
 
     /// <summary>Forwards physical keyboard input under the same gate as agent validation and writes.</summary>
-    public void ForwardKeyboard(ReadOnlySpan<byte> bytes, Action write)
+    public void ForwardKeyboard(ReadOnlySpan<byte> bytes, Func<bool> shouldSkipTracking, Action write)
     {
         lock (_inputGate)
         {
-            var submitted = _userInput.Process(bytes, activity.HookedCommandPending);
-            if (submitted) activity.InputSent(bytes);
+            var submitted = _userInput.Process(bytes, shouldSkipTracking());
+            if (submitted) activity.InputSent("\r"u8);
             write();
         }
     }
@@ -129,4 +129,12 @@ internal sealed class SessionControl(string sessionId, ActivityMonitor activity,
     }
 
     private static ControlReply Reply(PipeResponse response) => new(response);
+
+    private static string BoundOutputTail(string text)
+    {
+        if (text.Length <= OutputTailCharacters) return text;
+        var start = text.Length - OutputTailCharacters;
+        if (char.IsLowSurrogate(text[start])) start++;
+        return $"…[truncated]…{text[start..]}";
+    }
 }

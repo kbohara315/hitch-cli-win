@@ -34,7 +34,7 @@ public sealed class SessionControlTests
         public void Print(string text) { var bytes = Encoding.UTF8.GetBytes(text); Transcript.Append(bytes); Activity.OutputReceived(bytes); }
         public PipeResponse Send(params string[] keys) => Control.Handle(new PipeRequest("send-keys", keys)).Response;
         public PipeResponse Ask(string action, int? tail = null) => Control.Handle(new PipeRequest(action, Tail: tail)).Response;
-        public void Type(string text) => Control.ForwardKeyboard(Encoding.UTF8.GetBytes(text), () => { });
+        public void Type(string text) => Control.ForwardKeyboard(Encoding.UTF8.GetBytes(text), () => false, () => { });
     }
 
     [Fact]
@@ -137,8 +137,17 @@ public sealed class SessionControlTests
 
         var refusedText = rig.Send("echo agent");
         var refusedEnter = rig.Send("Enter");
+        var refusedControl = rig.Send("C-u");
+        var refusedExecute = rig.Send("C-o");
+        var refusedComposite = rig.Send("C-c", "echo agent", "Enter");
+        var refusedLongControl = rig.Send("C-x agent");
         Assert.False(refusedText.Ok);
         Assert.False(refusedEnter.Ok);
+        Assert.False(refusedControl.Ok);
+        Assert.False(refusedExecute.Ok);
+        Assert.False(refusedComposite.Ok);
+        Assert.False(refusedLongControl.Ok);
+        Assert.DoesNotContain("--force", refusedControl.Message!, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("half-typed line", refusedText.Message);
         Assert.DoesNotContain("erase", refusedText.Message!, StringComparison.OrdinalIgnoreCase);
         Assert.Empty(rig.Written);
@@ -153,12 +162,16 @@ public sealed class SessionControlTests
     {
         var rig = new Rig();
         rig.Type("rm ");
-        Assert.True(rig.Send("C-c").Ok);
+        Assert.False(rig.Send("C-c").Ok);
+        Assert.True(rig.Control.Handle(new PipeRequest("send-keys", ["C-c"], Force: true)).Response.Ok);
+        rig.Prompt(Cwd);
         Assert.True(rig.Send("Enter").Ok);
 
         var second = new Rig();
         second.Type("rm ");
-        Assert.True(second.Send("C-u").Ok);
+        Assert.False(second.Send("C-u").Ok);
+        Assert.True(second.Control.Handle(new PipeRequest("send-keys", ["C-u"], Force: true)).Response.Ok);
+        second.Prompt(Cwd);
         Assert.True(second.Send("Enter").Ok);
 
         var third = new Rig();
@@ -167,13 +180,23 @@ public sealed class SessionControlTests
     }
 
     [Fact]
+    public void Win32EnterThroughForwardKeyboardStartsActivity()
+    {
+        var rig = new Rig();
+        rig.Control.ForwardKeyboard("\x1b[13;28;13;1;0;0_"u8, () => false, () => { });
+
+        Assert.True(rig.Ask("status").CommandRunning);
+    }
+
+    [Fact]
     public void AgentClearIsNotUndoneByNextKeyboardReply()
     {
         var rig = new Rig();
         rig.Type("rm ");
 
-        Assert.True(rig.Send("C-u").Ok);
-        rig.Control.ForwardKeyboard("\u001b[I"u8, () => { });
+        Assert.False(rig.Send("C-u").Ok);
+        Assert.True(rig.Control.Handle(new PipeRequest("send-keys", ["C-u"], Force: true)).Response.Ok);
+        rig.Control.ForwardKeyboard("\u001b[I"u8, () => false, () => { });
 
         Assert.True(rig.Send("echo agent").Ok);
     }
@@ -191,6 +214,35 @@ public sealed class SessionControlTests
         Assert.Contains("--force only to answer", response.Message);
         Assert.Contains($"two{Environment.NewLine}three{Environment.NewLine}four{Environment.NewLine}five{Environment.NewLine}six", response.Message);
         Assert.Null(response.Output);
+    }
+
+    [Fact]
+    public void BusyRefusalBoundsAHugeSingleOutputLine()
+    {
+        var rig = new Rig { Foreground = new Foreground("npm test", null, true) };
+        rig.Print(new string('x', 100_000));
+
+        var response = rig.Send("text");
+
+        Assert.False(response.Ok);
+        Assert.Contains("[truncated]", response.Message);
+        Assert.True(response.Message!.Length < 2200);
+        Assert.EndsWith(new string('x', 50), response.Message);
+    }
+
+    [Fact]
+    public void ContextBoundsActiveOutputTail()
+    {
+        var rig = new Rig();
+        rig.Send("command", "Enter");
+        rig.Print(string.Join("\n", Enumerable.Repeat(new string('y', 1000), 5)) + "\n");
+        rig.Foreground = new Foreground("npm test", null, true);
+
+        var response = rig.Control.Handle(new PipeRequest("context", Tail: 1)).Response;
+
+        Assert.Contains("[truncated]", response.Output);
+        Assert.True(response.Output!.Length < 3500);
+        Assert.EndsWith(new string('y', 50), response.Output);
     }
 
     [Fact]

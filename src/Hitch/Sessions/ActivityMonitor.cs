@@ -145,9 +145,10 @@ internal sealed class ActivityMonitor(string workingDirectory, Func<Foreground> 
                 _exitCode = exitCode;
             return;
         }
+        if (ParsePath(payload) is { } path) _cwd = path;
+        if (!payload.StartsWith("file://localhost/"u8)) return;
         _pending = false;
         _hooked = true;
-        if (ParsePath(payload) is { } path) _cwd = path;
     }
 
     private static string? ParsePath(ReadOnlySpan<byte> payload)

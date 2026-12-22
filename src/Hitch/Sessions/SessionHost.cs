@@ -58,7 +58,7 @@ internal sealed class SessionHost(SessionStore store, Func<ShellLaunch, IManaged
             shell.Attach();
             var output = new Thread(() => PumpOutput(shell, activity, transcript, Stop)) { IsBackground = true, Name = "hitch-output" };
             output.Start();
-            new Thread(() => PumpKeyboard(shell, control, Stop)) { IsBackground = true, Name = "hitch-keyboard" }.Start();
+            new Thread(() => PumpKeyboard(shell, control, activity, Stop)) { IsBackground = true, Name = "hitch-keyboard" }.Start();
 
             var exitCode = shell.Exited.GetAwaiter().GetResult();
             output.Join(TimeSpan.FromSeconds(2));
@@ -103,7 +103,7 @@ internal sealed class SessionHost(SessionStore store, Func<ShellLaunch, IManaged
     }
 
     // Ctrl+\ or the end of input stops the session; everything else goes to the shell.
-    private static void PumpKeyboard(IManagedTerminal shell, SessionControl control, Action stop)
+    private static void PumpKeyboard(IManagedTerminal shell, SessionControl control, ActivityMonitor activity, Action stop)
     {
         var buffer = new byte[4096];
         try
@@ -114,7 +114,8 @@ internal sealed class SessionHost(SessionStore store, Func<ShellLaunch, IManaged
                 var bytes = buffer.AsSpan(0, read);
                 if (bytes.Contains((byte)0x1c)) break;
                 var count = read;
-                control.ForwardKeyboard(bytes, () => shell.WriteInput(buffer.AsSpan(0, count)));
+                control.ForwardKeyboard(bytes, () => shell.ShouldSkipInputTracking(activity.HookedCommandPending),
+                    () => shell.WriteInput(buffer.AsSpan(0, count)));
             }
             stop();
         }

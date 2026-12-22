@@ -148,6 +148,77 @@ public sealed class UnixTerminalTests
     }
 
     [Fact]
+    public void InputTrackingSkipsOnlyNonCanonicalForegroundPrograms()
+    {
+        if (Skip || !File.Exists("/bin/bash")) return;
+        using var s = new Session("/bin/bash", ["--norc", "--noprofile", "-i"],
+            env: new Dictionary<string, string?> { ["PS1"] = "READY> " });
+        s.WaitFor("READY> ");
+
+        s.Terminal.WriteInput("sleep 30\n"u8);
+        WaitForForeground(s.Terminal, "sleep");
+        Assert.False(s.Terminal.ShouldSkipInputTracking(true)); // foreground program, canonical input remains typeahead
+
+        s.Terminal.WriteInput([0x03]);
+        WaitForForeground(s.Terminal, null);
+        s.Terminal.WriteInput("stty -icanon -echo; sleep 30\n"u8);
+        WaitForForeground(s.Terminal, "sleep");
+        Assert.True(s.Terminal.ShouldSkipInputTracking(true)); // tcgetattr(master) sees the slave's raw mode
+    }
+
+    [Fact]
+    public void InstalledFishReportsItsOwnHostnameOsc7()
+    {
+        if (Skip || !File.Exists("/usr/bin/fish")) return;
+        var config = Directory.CreateTempSubdirectory("hitch-fish-config").FullName;
+        try
+        {
+            using var s = new Session("/usr/bin/fish", ["--interactive"],
+                env: new Dictionary<string, string?> { ["TERM"] = "xterm-256color", ["XDG_CONFIG_HOME"] = config });
+            s.WaitFor("> ");
+            s.Terminal.WriteInput("cd /\n"u8);
+            var sw = Stopwatch.StartNew();
+            while (!s.Text.Contains("\u001b]7;file://", StringComparison.Ordinal))
+            {
+                Assert.True(sw.ElapsedMilliseconds < 5000, "fish did not emit its OSC 7 cwd marker");
+                Thread.Sleep(10);
+            }
+            Assert.DoesNotContain("\u001b]7;file://localhost/", s.Text);
+        }
+        finally { Directory.Delete(config, recursive: true); }
+    }
+
+    [Fact]
+    public void NonCanonicalShellBuiltinStillTracksWhenThePromptHookSaysCommandPending()
+    {
+        if (Skip || !File.Exists("/bin/bash")) return;
+        using var s = new Session("/bin/bash", ["--norc", "--noprofile", "-i"],
+            env: new Dictionary<string, string?> { ["PS1"] = "READY> " });
+        s.WaitFor("READY> ");
+        s.Terminal.WriteInput("stty -icanon -echo; read -n1 answer\n"u8);
+        var sw = Stopwatch.StartNew();
+        while (!s.Terminal.ShouldSkipInputTracking(true))
+        {
+            Assert.True(sw.ElapsedMilliseconds < 5000, "shell builtin did not enter non-canonical mode");
+            Thread.Sleep(20);
+        }
+
+        Assert.False(s.Terminal.ShouldSkipInputTracking(false)); // same foreground group, so shell input remains trackable
+        Assert.True(s.Terminal.ShouldSkipInputTracking(true)); // a pending hooked command still skips raw-mode input
+        s.Terminal.WriteInput("q"u8);
+    }
+
+    private static void WaitForForeground(IManagedTerminal terminal, string? command)
+    {
+        var sw = Stopwatch.StartNew();
+        while (terminal.GetForeground().Command != command)
+        {
+            Assert.True(sw.ElapsedMilliseconds < 5000, $"foreground command did not become '{command}'");
+            Thread.Sleep(20);
+        }
+    }
+
+    [Fact]
     public void BackgroundJobHoldingThePtyDoesNotDelayEnd()
     {
         if (Skip) return;

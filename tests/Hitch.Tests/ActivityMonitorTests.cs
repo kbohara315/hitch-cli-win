@@ -97,7 +97,7 @@ public sealed class ActivityMonitorTests : IDisposable
     [InlineData(true)]
     public void MarkerSplitAtEveryByteOffsetAndAcrossThreeChunks(bool st)
     {
-        var full = Encoding.UTF8.GetBytes("before\x1b[0m").Concat(Marker(_dir, "host", st)).Concat("after"u8.ToArray()).ToArray();
+        var full = Encoding.UTF8.GetBytes("before\x1b[0m").Concat(Marker(_dir, "localhost", st)).Concat("after"u8.ToArray()).ToArray();
         for (var cut = 0; cut <= full.Length; cut++)
         {
             var m = Monitor();
@@ -156,7 +156,7 @@ public sealed class ActivityMonitorTests : IDisposable
         Assert.True(m.Snapshot().Guessed);
         var control = new SessionControl("s1", m, _transcript, _ => { }, () => { });
 
-        control.ForwardKeyboard("command\r"u8, () => { });
+        control.ForwardKeyboard("command\r"u8, () => false, () => { });
         _transcript.Append("new output\n"u8);
 
         Assert.True(m.Snapshot().CommandRunning);
@@ -166,13 +166,14 @@ public sealed class ActivityMonitorTests : IDisposable
     }
 
     [Fact]
-    public void NonFileOsc7MarkersStillCompleteThePrompt()
+    public void NonHitchOsc7UpdatesCwdButDoesNotCompleteThePrompt()
     {
         var m = Monitor();
-        m.OutputReceived("\x1b]7;other-form\a"u8);
+        m.OutputReceived(Encoding.UTF8.GetBytes($"\x1b]7;file://fish-host{_dir}\a"));
 
-        Assert.False(m.Snapshot().CommandRunning);
-        Assert.Equal("/init", m.Snapshot().WorkingDirectory);
+        Assert.True(m.Snapshot().CommandRunning);
+        Assert.Equal(_dir, m.Snapshot().WorkingDirectory);
+        Assert.False(m.HookedCommandPending);
     }
 
     [Fact]
