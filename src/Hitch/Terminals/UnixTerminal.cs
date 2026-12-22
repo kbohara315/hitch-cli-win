@@ -12,6 +12,7 @@ namespace Hitch.Terminals;
 internal sealed unsafe class UnixTerminal : IManagedTerminal
 {
     private const int TermiosBytes = 128;
+    internal static int LocalFlagsOffset => IsMac ? 24 : 12;
 
     private readonly int _pid;
     private int _master;
@@ -364,8 +365,8 @@ internal sealed unsafe class UnixTerminal : IManagedTerminal
             if (pg <= 0) return false;
             byte* attributes = stackalloc byte[TermiosBytes];
             if (tcgetattr(fd, attributes) != 0) return false;
-            uint localFlags = *(uint*)(attributes + 12);
-            uint canonical = IsMac ? 0x100u : 0x2u;
+            ulong localFlags = IsMac ? *(ulong*)(attributes + LocalFlagsOffset) : *(uint*)(attributes + LocalFlagsOffset);
+            ulong canonical = IsMac ? 0x100u : 0x2u;
             return (localFlags & canonical) == 0 && (pg != _pid || hookedCommandPending);
         }
         catch { return false; }

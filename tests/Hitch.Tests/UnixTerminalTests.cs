@@ -150,6 +150,7 @@ public sealed class UnixTerminalTests
     [Fact]
     public void InputTrackingSkipsOnlyNonCanonicalForegroundPrograms()
     {
+        Assert.Equal(OperatingSystem.IsMacOS() ? 24 : 12, UnixTerminal.LocalFlagsOffset);
         if (Skip || !File.Exists("/bin/bash")) return;
         using var s = new Session("/bin/bash", ["--norc", "--noprofile", "-i"],
             env: new Dictionary<string, string?> { ["PS1"] = "READY> " });

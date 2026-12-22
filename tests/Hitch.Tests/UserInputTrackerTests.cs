@@ -133,6 +133,50 @@ public sealed class UserInputTrackerTests
     }
 
     [Fact]
+    public void BackspaceDoesNotCreatePendingInputInAnyKeyProtocol()
+    {
+        foreach (var backspace in new[] { 8, 127 })
+        {
+            static byte[] Win32(int code) => Encoding.ASCII.GetBytes($"\x1b[0;0;{code};1;0;0_");
+            static byte[] Modified(int code) => Encoding.ASCII.GetBytes($"\x1b[{code};1u");
+
+            var tracker = new UserInputTracker();
+            tracker.Process(new[] { (byte)backspace }, false);
+            Assert.False(tracker.Pending);
+            tracker.Process("typed"u8, false);
+            tracker.Process(new[] { (byte)backspace }, false);
+            Assert.True(tracker.Pending);
+
+            tracker = new UserInputTracker();
+            tracker.Process(Modified(backspace), false);
+            Assert.False(tracker.Pending);
+            tracker.Process("typed"u8, false);
+            tracker.Process(Modified(backspace), false);
+            Assert.True(tracker.Pending);
+
+            tracker = new UserInputTracker();
+            tracker.Process(Win32(backspace), false);
+            Assert.False(tracker.Pending);
+            tracker.Process("typed"u8, false);
+            tracker.Process(Win32(backspace), false);
+            Assert.True(tracker.Pending);
+        }
+    }
+
+    [Fact]
+    public void CarriedEscapeDoesNotSwallowTheNextOrdinaryCharacter()
+    {
+        var tracker = new UserInputTracker();
+        tracker.Process("\x1b"u8, false);
+        tracker.Process("x"u8, false);
+        Assert.True(tracker.Pending);
+
+        tracker.Clear();
+        tracker.Process("\x1b"u8, false);
+        Assert.True(tracker.Process("\r"u8, false));
+    }
+
+    [Fact]
     public void InputToHookedRunningProgramIsNotCounted()
     {
         var tracker = new UserInputTracker();

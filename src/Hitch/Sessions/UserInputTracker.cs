@@ -40,9 +40,15 @@ internal sealed class UserInputTracker
         }
         var submitted = false;
         for (var i = 0; i < bytes.Length; i++)
-            ProcessByte(bytes[i], true, ref submitted, ref _state, _csi, ref _paste,
-                !(i == 0 && _escapeSplit) && i + 1 < bytes.Length,
+        {
+            var b = bytes[i];
+            var carriedEscape = i == 0 && _escapeSplit;
+            if (carriedEscape && b is not (byte)'[' and not (byte)'O')
+                _state = State.Ground;
+            ProcessByte(b, true, ref submitted, ref _state, _csi, ref _paste,
+                !carriedEscape && i + 1 < bytes.Length,
                 i + 1 < bytes.Length ? bytes[i + 1] : (byte)0);
+        }
         _escapeSplit = _state == State.Escape;
         return submitted;
     }
@@ -130,7 +136,7 @@ internal sealed class UserInputTracker
             _pending = false;
             submitted = true;
         }
-        else if (track && (character is 9 or 0x7f || character >= 0x20)) _pending = true;
+        else if (track && character != 0x7f && (character == 9 || character >= 0x20)) _pending = true;
     }
 
     private bool ProcessCsi(List<byte> csi, byte final, bool track, ref bool paste)
@@ -190,7 +196,7 @@ internal sealed class UserInputTracker
             _pending = false;
             return true;
         }
-        if (track && (code is 9 or 0x7f || code >= 0x20 && code != 27)) _pending = true;
+        if (track && (code == 9 || code >= 0x20 && code != 27 && code != 127)) _pending = true;
         return false;
     }
 
