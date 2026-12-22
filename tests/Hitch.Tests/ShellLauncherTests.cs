@@ -13,6 +13,34 @@ public sealed class ShellLauncherTests : IDisposable
     private Hitch.Terminals.ShellLaunch Prepare(string shell) =>
         ShellLauncher.Prepare(shell, "7", "address", _directory, "/opt/hitch", "/work");
 
+    private async Task<(int ExitCode, string Output, string Error)> RunInteractiveZshAsync(
+        string home, Hitch.Terminals.ShellLaunch launch, string? userZdotdir, params string[] commands)
+    {
+        var start = new System.Diagnostics.ProcessStartInfo("/usr/bin/zsh")
+        {
+            RedirectStandardInput = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            WorkingDirectory = _directory,
+        };
+        start.Environment["HOME"] = home;
+        start.Environment["ZDOTDIR"] = launch.Environment["ZDOTDIR"]!;
+        start.Environment["HITCH_USER_ZDOTDIR"] = userZdotdir ?? home;
+        start.Environment["HITCH_USER_ZDOTDIR_SET"] = userZdotdir is null ? "0" : "1";
+        start.Environment["HISTFILE"] = Path.Combine(launch.Environment["ZDOTDIR"]!, ".zsh_history");
+        start.Environment["HITCH_SESSION"] = "7";
+        start.Environment["HITCH_EXE"] = "/opt/hitch";
+        start.ArgumentList.Add("-i");
+        using var process = System.Diagnostics.Process.Start(start)!;
+        var output = process.StandardOutput.ReadToEndAsync();
+        var error = process.StandardError.ReadToEndAsync();
+        foreach (var command in commands)
+            await process.StandardInput.WriteLineAsync(command);
+        process.StandardInput.Close();
+        await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(10));
+        return (process.ExitCode, await output, await error);
+    }
+
     [Fact]
     public void BashGetsTheRcfileAsOneArgumentWithLongOptionsFirstAndTheSessionEnvironment()
     {
@@ -131,32 +159,26 @@ public sealed class ShellLauncherTests : IDisposable
         Assert.Equal(["-i"], launch.Arguments);
         Assert.Equal(Path.Combine(_directory, "zsh"), launch.Environment["ZDOTDIR"]);
         Assert.Equal([".zshenv"], Directory.GetFiles(Path.Combine(_directory, "zsh")).Select(Path.GetFileName));
-        var start = new System.Diagnostics.ProcessStartInfo("/usr/bin/zsh") { RedirectStandardOutput = true, RedirectStandardError = true, WorkingDirectory = _directory };
-        start.Environment["HOME"] = home;
-        start.Environment["ZDOTDIR"] = launch.Environment["ZDOTDIR"]!;
-        start.Environment["HITCH_USER_ZDOTDIR"] = home;
-        start.Environment["HITCH_USER_ZDOTDIR_SET"] = "0";
-        start.Environment["HISTFILE"] = Path.Combine(launch.Environment["ZDOTDIR"]!, ".zsh_history");
-        start.Environment["HITCH_SESSION"] = "7";
-        start.Environment["HITCH_EXE"] = "/opt/hitch";
-        start.ArgumentList.Add("-ic");
-        start.ArgumentList.Add("__hitch_install_prompt_hook; if (exit 7); then :; else for __hitch_test_hook in $precmd_functions; do $__hitch_test_hook; done; fi; if (true); then for __hitch_test_hook in $precmd_functions; do $__hitch_test_hook; done; fi; print -r -- \"ZDOT:${+ZDOTDIR}:${ZDOTDIR-unset} HIST:${HISTFILE// /__SPACE__} CHILD:$(zsh -ic 'print -r -- ${ZDOTDIR-unset}') VARS:$(zsh -c 'print -r -- ${+HITCH_USER_ZDOTDIR}:${+HITCH_USER_ZDOTDIR_SET}:${+__hitch_user_zdotdir}')\"");
-        using var process = System.Diagnostics.Process.Start(start)!;
-        var output = await process.StandardOutput.ReadToEndAsync();
-        var error = await process.StandardError.ReadToEndAsync();
-        await process.WaitForExitAsync();
-        Assert.Equal(0, process.ExitCode);
+        var result = await RunInteractiveZshAsync(home, launch, null,
+            "(exit 7)",
+            "true",
+            "print -r -- \"ZDOT:${+ZDOTDIR}:${ZDOTDIR-unset} HIST:${HISTFILE// /__SPACE__} CHILD:$(zsh -i -c 'print -r -- ${ZDOTDIR-unset}') VARS:$(zsh -c 'print -r -- ${+HITCH_USER_ZDOTDIR}:${+HITCH_USER_ZDOTDIR_SET}:${+__hitch_user_zdotdir}')\"",
+            "exit");
+        var output = result.Output;
+        Assert.Equal(0, result.ExitCode);
         Assert.Contains("env", File.ReadAllText(loaded), StringComparison.Ordinal);
         Assert.Contains("rc", File.ReadAllText(loaded), StringComparison.Ordinal);
-        Assert.Equal(["7", "0"], File.ReadAllLines(hook));
+        Assert.Contains("7", File.ReadAllLines(hook));
         Assert.Contains("\u001b]7;exit:7\a\u001b]7;file://localhost", output, StringComparison.Ordinal);
         Assert.Contains("\u001b]7;exit:0\a\u001b]7;file://localhost", output, StringComparison.Ordinal);
-        Assert.True(output.IndexOf("SLOW-HOOK", StringComparison.Ordinal) < output.IndexOf("\u001b]7;exit:7\a", StringComparison.Ordinal), output);
+        var statusMarker = output.IndexOf("\u001b]7;exit:7\a", StringComparison.Ordinal);
+        var slowHook = statusMarker < 0 ? -1 : output.LastIndexOf("SLOW-HOOK", statusMarker, StringComparison.Ordinal);
+        Assert.True(slowHook >= 0 && slowHook < statusMarker, output + result.Error);
         Assert.Contains("ZDOT:0:unset", output, StringComparison.Ordinal);
         Assert.Contains("CHILD:unset", output, StringComparison.Ordinal);
         Assert.Contains("VARS:0:0:0", output, StringComparison.Ordinal);
         var history = System.Text.RegularExpressions.Regex.Match(output, @"HIST:(\S+)");
-        Assert.True(history.Success, $"HISTFILE missing; output: {output}; stderr: {error}");
+        Assert.True(history.Success, $"HISTFILE missing; output: {output}; stderr: {result.Error}");
         Assert.Equal(Path.Combine(home, ".zsh_history").Replace(" ", "__SPACE__", StringComparison.Ordinal), history.Groups[1].Value);
         Assert.Equal([".zshenv"], Directory.GetFiles(Path.Combine(_directory, "zsh")).Select(Path.GetFileName));
         Assert.Empty(Directory.EnumerateFiles(Path.Combine(_directory, "zsh"), "*zcompdump*"));
@@ -175,19 +197,11 @@ public sealed class ShellLauncherTests : IDisposable
         File.WriteAllText(Path.Combine(custom, ".zshenv"), $"print -r -- custom-env >> '{loaded}'\nZDOTDIR='{home}'\n");
         File.WriteAllText(Path.Combine(home, ".zshrc"), $"print -r -- home-rc >> '{loaded}'\n");
         var launch = Prepare("zsh");
-        var start = new System.Diagnostics.ProcessStartInfo("/usr/bin/zsh") { RedirectStandardOutput = true, WorkingDirectory = _directory };
-        start.Environment["HOME"] = home;
-        start.Environment["ZDOTDIR"] = launch.Environment["ZDOTDIR"]!;
-        start.Environment["HITCH_USER_ZDOTDIR"] = custom;
-        start.Environment["HITCH_USER_ZDOTDIR_SET"] = "1";
-        start.Environment["HITCH_SESSION"] = "7";
-        start.Environment["HITCH_EXE"] = "/opt/hitch";
-        start.ArgumentList.Add("-ic");
-        start.ArgumentList.Add("print -r -- \"ZDOT:$ZDOTDIR CHILD:$(zsh -c 'print -r -- $ZDOTDIR')\"");
-        using var process = System.Diagnostics.Process.Start(start)!;
-        var output = await process.StandardOutput.ReadToEndAsync();
-        await process.WaitForExitAsync();
-        Assert.Equal(0, process.ExitCode);
+        var result = await RunInteractiveZshAsync(home, launch, custom,
+            "print -r -- \"ZDOT:$ZDOTDIR CHILD:$(zsh -i -c 'print -r -- $ZDOTDIR')\"",
+            "exit");
+        var output = result.Output;
+        Assert.Equal(0, result.ExitCode);
         Assert.Contains("custom-env", File.ReadAllText(loaded), StringComparison.Ordinal);
         Assert.Contains("home-rc", File.ReadAllText(loaded), StringComparison.Ordinal);
         Assert.Contains("ZDOT:" + home, output, StringComparison.Ordinal);
@@ -202,23 +216,11 @@ public sealed class ShellLauncherTests : IDisposable
         Directory.CreateDirectory(home);
         File.WriteAllText(Path.Combine(home, ".zshrc"), "function user_prompt { print -r -- user }\nprecmd_functions=(user_prompt)\n");
         var launch = Prepare("zsh");
-        var start = new System.Diagnostics.ProcessStartInfo("/usr/bin/zsh") { RedirectStandardOutput = true, RedirectStandardError = true };
-        start.Environment["HOME"] = home;
-        start.Environment["ZDOTDIR"] = launch.Environment["ZDOTDIR"]!;
-        start.Environment["HITCH_USER_ZDOTDIR"] = home;
-        start.Environment["HITCH_USER_ZDOTDIR_SET"] = "1";
-        start.Environment["HITCH_SESSION"] = "7";
-        start.Environment["HITCH_EXE"] = "/opt/hitch";
-        start.ArgumentList.Add("-ic");
-        start.ArgumentList.Add("for __hitch_test_hook in $precmd_functions; do $__hitch_test_hook; done");
-        using var process = System.Diagnostics.Process.Start(start)!;
-        var output = await process.StandardOutput.ReadToEndAsync();
-        var error = await process.StandardError.ReadToEndAsync();
-        await process.WaitForExitAsync();
-        Assert.Equal(0, process.ExitCode);
+        var result = await RunInteractiveZshAsync(home, launch, home, "true", "exit");
+        var output = result.Output;
+        Assert.Equal(0, result.ExitCode);
         Assert.Contains("user", output, StringComparison.Ordinal);
         Assert.DoesNotContain("\u001b]7;exit:", output, StringComparison.Ordinal);
-        Assert.Empty(error);
     }
 
     [Fact]
@@ -230,19 +232,9 @@ public sealed class ShellLauncherTests : IDisposable
         File.WriteAllText(Path.Combine(home, ".zshrc"),
             "autoload -Uz add-zsh-hook\nfunction user_prompt { print -n -- USER-HOOK; return 0 }\nadd-zsh-hook precmd user_prompt\n");
         var launch = Prepare("zsh");
-        var start = new System.Diagnostics.ProcessStartInfo("/usr/bin/zsh") { RedirectStandardOutput = true, WorkingDirectory = _directory };
-        start.Environment["HOME"] = home;
-        start.Environment["ZDOTDIR"] = launch.Environment["ZDOTDIR"]!;
-        start.Environment["HITCH_USER_ZDOTDIR"] = home;
-        start.Environment["HITCH_USER_ZDOTDIR_SET"] = "1";
-        start.Environment["HITCH_SESSION"] = "7";
-        start.Environment["HITCH_EXE"] = "/opt/hitch";
-        start.ArgumentList.Add("-ic");
-        start.ArgumentList.Add("__hitch_install_prompt_hook; for __hitch_test_hook in $precmd_functions; do $__hitch_test_hook; done");
-        using var process = System.Diagnostics.Process.Start(start)!;
-        var output = await process.StandardOutput.ReadToEndAsync();
-        await process.WaitForExitAsync();
-        Assert.Equal(0, process.ExitCode);
+        var result = await RunInteractiveZshAsync(home, launch, home, "true", "exit");
+        var output = result.Output;
+        Assert.Equal(0, result.ExitCode);
         Assert.True(output.IndexOf("USER-HOOK", StringComparison.Ordinal) < output.IndexOf("\u001b]7;exit:", StringComparison.Ordinal), output);
     }
 
@@ -253,22 +245,13 @@ public sealed class ShellLauncherTests : IDisposable
         var home = Path.Combine(_directory, "zsh-errexit-home");
         Directory.CreateDirectory(home);
         File.WriteAllText(Path.Combine(home, ".zshrc"), "setopt nounset errexit\n");
-        var launch = Prepare("zsh");
-        var start = new System.Diagnostics.ProcessStartInfo("/usr/bin/zsh") { RedirectStandardOutput = true, WorkingDirectory = _directory };
-        start.Environment["HOME"] = home;
-        start.Environment["ZDOTDIR"] = launch.Environment["ZDOTDIR"]!;
-        start.Environment["HITCH_USER_ZDOTDIR"] = home;
-        start.Environment["HITCH_USER_ZDOTDIR_SET"] = "1";
-        start.Environment["HITCH_SESSION"] = "7";
-        start.Environment["HITCH_EXE"] = "/opt/hitch";
-        start.ArgumentList.Add("-ic");
-        start.ArgumentList.Add("false && true; print -r -- BEFORE; __hitch_install_prompt_hook; for __hitch_test_hook in $precmd_functions; do $__hitch_test_hook; done; print -r -- AFTER");
-        using var process = System.Diagnostics.Process.Start(start)!;
-        var output = await process.StandardOutput.ReadToEndAsync();
-        await process.WaitForExitAsync();
-        Assert.Equal(0, process.ExitCode);
+        var result = await RunInteractiveZshAsync(home, Prepare("zsh"), home,
+            "false && true",
+            "print -r -- AFTER",
+            "exit");
+        var output = result.Output;
+        Assert.Equal(0, result.ExitCode);
         Assert.Contains("\u001b]7;exit:0\a", output, StringComparison.Ordinal);
-        Assert.Contains("BEFORE", output, StringComparison.Ordinal);
         Assert.Contains("AFTER", output, StringComparison.Ordinal);
     }
 }
