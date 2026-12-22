@@ -121,6 +121,33 @@ public sealed class ActivityMonitorTests : IDisposable
     }
 
     [Fact]
+    public void ExitMarkerIsReadBeforeCwdMarkerAndAcrossChunks()
+    {
+        var m = Monitor();
+        m.OutputReceived(Marker(_dir));
+        m.InputSent("false\r"u8);
+        var markers = Encoding.UTF8.GetBytes($"\x1b]7;exit:7\a\x1b]7;file://localhost/{_other}\a");
+        foreach (var b in markers) m.OutputReceived(new[] { b });
+        Assert.Equal(new ActivitySnapshot(false, null, _other, ExitCode: 7), m.Snapshot());
+
+        m.InputSent("true\r"u8);
+        Assert.Null(m.Snapshot().ExitCode);
+        Assert.True(m.Snapshot().CommandRunning);
+    }
+
+    [Fact]
+    public void ExitMarkerDoesNotReplaceCwdMarkerWhenBothAreInOneChunk()
+    {
+        var m = Monitor();
+        m.OutputReceived(Marker(_dir));
+        m.InputSent("false\r"u8);
+        m.OutputReceived(Encoding.UTF8.GetBytes($"\x1b]7;exit:3\a\x1b]7;file://localhost/{_other}\a"));
+        var state = m.Snapshot();
+        Assert.Equal(_other, state.WorkingDirectory);
+        Assert.Equal(3, state.ExitCode);
+    }
+
+    [Fact]
     public void UnrelatedEscapesAndOversizedMarkersDoNotWedgeTheParser()
     {
         var m = Monitor();
