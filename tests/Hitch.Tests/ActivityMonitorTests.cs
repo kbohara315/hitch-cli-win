@@ -148,6 +148,34 @@ public sealed class ActivityMonitorTests : IDisposable
     }
 
     [Fact]
+    public void UserSubmissionIsTrackedInAnUnhookedShellEvenWhileInitialPendingStateIsSet()
+    {
+        var m = Monitor();
+        _transcript.Append("old output\n"u8);
+        _clock.Ms = 800;
+        Assert.True(m.Snapshot().Guessed);
+        var control = new SessionControl("s1", m, _transcript, _ => { }, () => { });
+
+        control.ForwardKeyboard("command\r"u8, () => { });
+        _transcript.Append("new output\n"u8);
+
+        Assert.True(m.Snapshot().CommandRunning);
+        Assert.Equal("new output", _transcript.CommandTail(5));
+        _clock.Ms = 1600;
+        Assert.True(m.Snapshot().Guessed);
+    }
+
+    [Fact]
+    public void NonFileOsc7MarkersStillCompleteThePrompt()
+    {
+        var m = Monitor();
+        m.OutputReceived("\x1b]7;other-form\a"u8);
+
+        Assert.False(m.Snapshot().CommandRunning);
+        Assert.Equal("/init", m.Snapshot().WorkingDirectory);
+    }
+
+    [Fact]
     public void UnrelatedEscapesAndOversizedMarkersDoNotWedgeTheParser()
     {
         var m = Monitor();

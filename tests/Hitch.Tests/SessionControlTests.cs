@@ -167,6 +167,18 @@ public sealed class SessionControlTests
     }
 
     [Fact]
+    public void AgentClearIsNotUndoneByNextKeyboardReply()
+    {
+        var rig = new Rig();
+        rig.Type("rm ");
+
+        Assert.True(rig.Send("C-u").Ok);
+        rig.Control.ForwardKeyboard("\u001b[I"u8, () => { });
+
+        Assert.True(rig.Send("echo agent").Ok);
+    }
+
+    [Fact]
     public void BusyRefusalNamesCommandAndIncludesOnlyFiveOutputLines()
     {
         var rig = new Rig { Foreground = new Foreground("npm test", null, true) };
@@ -177,7 +189,8 @@ public sealed class SessionControlTests
         Assert.False(response.Ok);
         Assert.Contains("npm test", response.Message);
         Assert.Contains("--force only to answer", response.Message);
-        Assert.Equal("two\nthree\nfour\nfive\nsix", response.Output);
+        Assert.Contains($"two{Environment.NewLine}three{Environment.NewLine}four{Environment.NewLine}five{Environment.NewLine}six", response.Message);
+        Assert.Null(response.Output);
     }
 
     [Fact]

@@ -35,16 +35,7 @@ internal sealed class ActivityMonitor(string workingDirectory, Func<Foreground> 
         if (!wasRunning) transcript.MarkCommandStart();
     }
 
-    public bool CommandPending { get { lock (_gate) return _pending; } }
-    public int? ExitCode { get { lock (_gate) return _pending ? null : _exitCode; } }
-
-    public void SetUserInputPending(bool pending)
-    {
-        lock (_gate) _userInputPending = pending;
-    }
-
-    private bool _userInputPending;
-    public bool HasUserInputPending { get { lock (_gate) return _userInputPending; } }
+    public bool HookedCommandPending { get { lock (_gate) return _hooked && _pending; } }
 
     /// <summary>Call for each output chunk, after Transcript.Append.</summary>
     public void OutputReceived(ReadOnlySpan<byte> bytes)
@@ -147,14 +138,13 @@ internal sealed class ActivityMonitor(string workingDirectory, Func<Foreground> 
 
     private void Marker(ReadOnlySpan<byte> payload)
     {
-        if (payload.StartsWith("exit:"u8)
-            && int.TryParse(System.Text.Encoding.ASCII.GetString(payload[5..]), System.Globalization.NumberStyles.AllowLeadingSign,
-                System.Globalization.CultureInfo.InvariantCulture, out var exitCode))
+        if (payload.StartsWith("exit:"u8))
         {
-            _exitCode = exitCode;
+            if (int.TryParse(System.Text.Encoding.ASCII.GetString(payload[5..]), System.Globalization.NumberStyles.AllowLeadingSign,
+                    System.Globalization.CultureInfo.InvariantCulture, out var exitCode))
+                _exitCode = exitCode;
             return;
         }
-        if (!payload.StartsWith("file://"u8)) return;
         _pending = false;
         _hooked = true;
         if (ParsePath(payload) is { } path) _cwd = path;

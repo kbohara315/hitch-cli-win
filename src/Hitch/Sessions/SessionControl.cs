@@ -79,17 +79,21 @@ internal sealed class SessionControl(string sessionId, ActivityMonitor activity,
             var state = activity.Snapshot();
             if (state.CommandRunning && !request.Force
                 && !KeyEncoder.IsControlOnly(keys) && !KeyEncoder.StartsWithInterrupt(keys))
-                return new PipeResponse(false, Output: transcript.CommandTail(5), SessionId: sessionId, WorkingDirectory: state.WorkingDirectory,
-                    CommandRunning: true, Message: $"'{state.ActiveCommand}' is running. Use --force only to answer that program.");
-            if (activity.HasUserInputPending && !request.Force && KeyEncoder.AffectsCommandLine(keys))
+            {
+                var tail = transcript.CommandTail(5);
+                var message = $"'{state.ActiveCommand}' is running. Use --force only to answer that program.";
+                if (tail.Length > 0) message += $"{Environment.NewLine}--- recent output ---{Environment.NewLine}{tail}";
+                return new PipeResponse(false, message, SessionId: sessionId, WorkingDirectory: state.WorkingDirectory,
+                    CommandRunning: true);
+            }
+            if (_userInput.Pending && !request.Force && KeyEncoder.AffectsCommandLine(keys))
                 return new PipeResponse(false,
                     "The user has a half-typed line in this session. Ask the user or use another session.",
                     SessionId: sessionId, WorkingDirectory: state.WorkingDirectory, CommandRunning: state.CommandRunning);
 
             position = transcript.Position;
             activity.InputSent(encoded);
-            if (encoded.Any(b => b is (byte)'\r' or (byte)'\n' or 3 or 21))
-                activity.SetUserInputPending(false);
+            if (encoded.Any(b => b is (byte)'\r' or (byte)'\n' or 3 or 21)) _userInput.Clear();
             writeInput(encoded);
         }
         return new PipeResponse(true, "Input sent.", SessionId: sessionId, Position: position);
@@ -100,8 +104,7 @@ internal sealed class SessionControl(string sessionId, ActivityMonitor activity,
     {
         lock (_inputGate)
         {
-            var submitted = _userInput.Process(bytes, activity.CommandPending);
-            activity.SetUserInputPending(_userInput.Pending);
+            var submitted = _userInput.Process(bytes, activity.HookedCommandPending);
             if (submitted) activity.InputSent(bytes);
             write();
         }
