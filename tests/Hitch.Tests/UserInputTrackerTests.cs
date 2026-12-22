@@ -91,10 +91,40 @@ public sealed class UserInputTrackerTests
     public void AltAndCsiEditingKeysDoNotCreateFalsePendingLines()
     {
         var tracker = new UserInputTracker();
-        tracker.Process("\u001ba\x1b[1~\x1b[3~\x1b[5~\x1b[6~\x1b[15~"u8, false);
+        tracker.Process("\u001ba\x1b[1~\x1b[3~\x1b[4~\x1b[15~"u8, false);
         Assert.False(tracker.Pending);
         tracker.Process("\x1b.\x1b_"u8, false);
         Assert.True(tracker.Pending);
+    }
+
+    [Fact]
+    public void PageUpAndPageDownSetPendingAcrossInputProtocols()
+    {
+        static byte[] Win32(int virtualKey) => Encoding.ASCII.GetBytes($"\x1b[{virtualKey};0;0;1;0;0_");
+        var tracker = new UserInputTracker();
+        tracker.Process("\x1b[5~"u8, false);
+        Assert.True(tracker.Pending);
+        tracker.Clear();
+        tracker.Process("\x1b[6~"u8, false);
+        Assert.True(tracker.Pending);
+
+        tracker.Clear();
+        tracker.Process("\x1b[27;3;5~"u8, false);
+        Assert.True(tracker.Pending);
+        tracker.Clear();
+        tracker.Process("\x1b[6;3u"u8, false);
+        Assert.True(tracker.Pending);
+
+        foreach (var virtualKey in new[] { 33, 34 })
+        {
+            tracker.Clear();
+            tracker.Process(Win32(virtualKey), false);
+            Assert.True(tracker.Pending);
+        }
+
+        tracker.Clear();
+        tracker.Process("\x1b[1~\x1b[4~\x1b[3~"u8, false);
+        Assert.False(tracker.Pending);
     }
 
     [Fact]

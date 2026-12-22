@@ -153,12 +153,13 @@ internal sealed class UserInputTracker
             var parts = sequence.Split(';');
             if (!down) return false;
             if (character != 0) return ProcessDecodedCharacter(character, track);
-            if (track && (parts[0] is "38" or "40")) _pending = true;
+            if (track && (parts[0] is "33" or "34" or "38" or "40")) _pending = true;
             return false;
         }
         var parameters = sequence.Split(';');
         if ((final is (byte)'~' or (byte)'u') && TryModifiedKey(parameters, final, out var code, out var modifier))
         {
+            if (track && (code is 5 or 6)) { _pending = true; return false; }
             if (modifier == 5 && (code is 3 or 21 or 99 or 117)) { _pending = false; return false; } // Ctrl+C/U in modifyOtherKeys or kitty form
             if (modifier == 5 && (code is 15 or 111)) { if (track) _pending = false; return track; }
             if (modifier == 5 && (code is 14 or 16 or 18 or 25 or 110 or 112 or 114 or 121))
@@ -167,6 +168,7 @@ internal sealed class UserInputTracker
             if (modifier == 1) return TrackKeyCode(code, track);
             return false;
         }
+        if (track && final == (byte)'~' && (sequence is "5" or "6")) { _pending = true; return false; }
         // Cursor reports, focus, DA, and pure cursor movement are terminal replies or navigation.
         if (final is (byte)'R' or (byte)'I' or (byte)'O' or (byte)'c'
             || (final is (byte)'C' or (byte)'D' or (byte)'H' or (byte)'F')) return false;
