@@ -104,4 +104,13 @@ public sealed class CliArgumentTests
         Assert.Contains("--tail", Program.ParseRun(["npm", "--tail", "5"]).Command, StringComparison.Ordinal);
         Assert.NotNull(Program.ParseRun(["--wait", "0", "npm"]).Error);
     }
+
+    [Theory]
+    [InlineData(20, 80)]
+    [InlineData(300, 1000)]
+    [InlineData(1000, null)]
+    public void TailHintSuggestsMoreOrOmitsCommandAtMaximum(int tail, int? expected)
+    {
+        Assert.Equal(expected, Program.ContextTailHint(tail));
+    }
 }

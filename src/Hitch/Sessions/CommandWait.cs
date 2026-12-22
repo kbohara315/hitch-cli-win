@@ -23,21 +23,26 @@ internal sealed class CommandWait(Func<PipeRequest, Task<PipeResponse>> ask)
             var interrupt = await ask(new PipeRequest("send-keys", keys[..1]));
             if (!interrupt.Ok) return (WaitOutcome.Refused, interrupt);
             since = interrupt.Position;
-            if ((await UntilAsync(clock, limit, mayAsk: false, typedWithoutSubmission: false)).Outcome == WaitOutcome.StillRunning)
-                return (WaitOutcome.NotInterrupted, await OutputAsync(since, tail));
+            var interrupted = await UntilAsync(clock, limit, mayAsk: false, typedWithoutSubmission: false);
+            if (interrupted.Outcome == WaitOutcome.StillRunning)
+                return (WaitOutcome.NotInterrupted, (await OutputAsync(since, tail)) with
+                {
+                    ExitCode = interrupted.Status.ExitCode,
+                    WorkingDirectory = interrupted.Status.WorkingDirectory
+                });
             keys = keys[1..];
         }
         var sent = await ask(new PipeRequest("send-keys", keys, force));
         if (!sent.Ok) return (WaitOutcome.Refused, sent);
         var typedWithoutSubmission = !KeysSubmitted(keys) && !KeyEncoder.IsControlOnly(keys);
-        var (outcome, exitCode) = await UntilAsync(clock, limit, mayAsk: true, typedWithoutSubmission);
+        var (outcome, status) = await UntilAsync(clock, limit, mayAsk: true, typedWithoutSubmission);
         var response = await OutputAsync(since ?? sent.Position, tail);
-        return (outcome, response with { ExitCode = exitCode });
+        return (outcome, response with { ExitCode = status.ExitCode, WorkingDirectory = status.WorkingDirectory });
     }
 
     private Task<PipeResponse> OutputAsync(long? since, int tail) => ask(new PipeRequest("capture", Tail: tail, Since: since));
 
-    private async Task<(WaitOutcome Outcome, int? ExitCode)> UntilAsync(Stopwatch clock, TimeSpan limit, bool mayAsk, bool typedWithoutSubmission)
+    private async Task<(WaitOutcome Outcome, PipeResponse Status)> UntilAsync(Stopwatch clock, TimeSpan limit, bool mayAsk, bool typedWithoutSubmission)
     {
         long? position = null;
         var idleBefore = false;
@@ -51,17 +56,22 @@ internal sealed class CommandWait(Func<PipeRequest, Task<PipeResponse>> ask)
             // without a prompt hook looks idle between two commands of a list.
             if (!state.CommandRunning && idleBefore && !moved)
                 return (typedWithoutSubmission ? WaitOutcome.TypedNotSubmitted
-                    : state.Guessed ? WaitOutcome.LooksFinished : WaitOutcome.Finished, state.ExitCode);
+                    : state.Guessed ? WaitOutcome.LooksFinished : WaitOutcome.Finished, state);
             idleBefore = !state.CommandRunning;
             // Test runners and progress bars also stop mid-line, so only a line that looks like a question returns soon.
             if (mayAsk && state.CommandRunning && state.UnfinishedLine is { } line
                 && quiet.ElapsedMilliseconds >= ("?:>])".Contains(line[^1]) ? QuestionMs : UnfinishedLineMs))
-                return (WaitOutcome.MaybeWaitingForInput, null);
-            if (clock.Elapsed >= limit) return (WaitOutcome.StillRunning, null);
+                return (WaitOutcome.MaybeWaitingForInput, state);
+            if (clock.Elapsed >= limit) return (WaitOutcome.StillRunning, state);
             await Task.Delay(PollMs);
         }
     }
 
-    private static bool KeysSubmitted(IReadOnlyList<string> keys) =>
-        keys.Any(key => key is "Enter" or "C-m" || key.Contains('\r') || key.Contains('\n'));
+    internal static bool KeysSubmitted(IReadOnlyList<string> keys)
+    {
+        var bytes = KeyEncoder.Encode(keys);
+        return bytes.Contains((byte)'\r') || bytes.Contains((byte)'\n')
+            // C-m is an alias even though KeyEncoder's named-key switch is case-sensitive.
+            || keys.Any(key => key.Equals("C-m", StringComparison.OrdinalIgnoreCase));
+    }
 }
