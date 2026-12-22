@@ -262,12 +262,13 @@ public sealed class ShellLauncherTests : IDisposable
         start.Environment["HITCH_SESSION"] = "7";
         start.Environment["HITCH_EXE"] = "/opt/hitch";
         start.ArgumentList.Add("-ic");
-        start.ArgumentList.Add("__hitch_install_prompt_hook; if (true); then for __hitch_test_hook in $precmd_functions; do $__hitch_test_hook; done; fi; print -r -- AFTER");
+        start.ArgumentList.Add("false && true; print -r -- BEFORE; __hitch_install_prompt_hook; for __hitch_test_hook in $precmd_functions; do $__hitch_test_hook; done; print -r -- AFTER");
         using var process = System.Diagnostics.Process.Start(start)!;
         var output = await process.StandardOutput.ReadToEndAsync();
         await process.WaitForExitAsync();
         Assert.Equal(0, process.ExitCode);
         Assert.Contains("\u001b]7;exit:0\a", output, StringComparison.Ordinal);
+        Assert.Contains("BEFORE", output, StringComparison.Ordinal);
         Assert.Contains("AFTER", output, StringComparison.Ordinal);
     }
 }

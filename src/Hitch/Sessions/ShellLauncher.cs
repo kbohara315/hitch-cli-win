@@ -137,12 +137,9 @@ internal static class ShellLauncher
         else __hitch_user_zdotdir=$HOME; __hitch_user_zdotdir_set=0; fi
         if [[ $__hitch_user_zdotdir_set == 1 ]]; then ZDOTDIR=$__hitch_user_zdotdir; else unset ZDOTDIR; fi
 
-        function __hitch_capture_status {
-            __hitch_command_status=$?
-            return "$__hitch_command_status"
-        }
         function __hitch_emit_markers {
-            printf '\033]7;exit:%d\007' "$__hitch_command_status"
+            local __hitch_status=$?
+            printf '\033]7;exit:%d\007' "$__hitch_status"
             printf '\033]7;file://localhost%s\007' "${PWD//%/%25}"
             return 0
         }
@@ -151,9 +148,9 @@ internal static class ShellLauncher
             local -a __hitch_user_hooks
             unfunction __hitch_install_prompt_hook
             for __hitch_hook in "${precmd_functions[@]}"; do
-                [[ $__hitch_hook == __hitch_install_prompt_hook || $__hitch_hook == __hitch_capture_status || $__hitch_hook == __hitch_emit_markers ]] || __hitch_user_hooks+=("$__hitch_hook")
+                [[ $__hitch_hook == __hitch_install_prompt_hook || $__hitch_hook == __hitch_emit_markers ]] || __hitch_user_hooks+=("$__hitch_hook")
             done
-            precmd_functions=(__hitch_capture_status "${__hitch_user_hooks[@]}" __hitch_emit_markers)
+            precmd_functions=("${__hitch_user_hooks[@]}" __hitch_emit_markers)
             unalias hitch unhitch 2>/dev/null || true
             function hitch { "$HITCH_EXE" "$@" }
             function unhitch { hitch off }
