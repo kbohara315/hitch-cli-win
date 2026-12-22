@@ -51,11 +51,35 @@ public sealed class UserInputTrackerTests
         tracker.Process("\x1b[65;30;97;1;0;0_"u8, false);
         Assert.True(tracker.Pending);
 
-        Assert.True(tracker.Process("\x1b[13;0;13;1;0;0_"u8, false));
+        Assert.True(tracker.Process("\x1b[13;28;13;1;0;0_"u8, false));
         Assert.False(tracker.Pending);
         tracker.Process("text"u8, false);
         tracker.Process("\x1b[17;45;21;1;0;0_"u8, false);
         Assert.True(tracker.Pending);
+    }
+
+    [Fact]
+    public void Win32EnterUsesControlStateNotScanCode()
+    {
+        foreach (var controlState in new[] { 0, 0x20, 0x80, 0x100 })
+        {
+            var tracker = new UserInputTracker();
+            tracker.Process("typed"u8, false);
+
+            Assert.True(tracker.Process(Encoding.ASCII.GetBytes(
+                $"\x1b[13;28;13;1;{controlState};0_"), false));
+            Assert.False(tracker.Pending);
+        }
+
+        foreach (var controlState in new[] { 0x10, 0x8, 0x2 })
+        {
+            var tracker = new UserInputTracker();
+            tracker.Process("typed"u8, false);
+
+            Assert.False(tracker.Process(Encoding.ASCII.GetBytes(
+                $"\x1b[13;28;13;1;{controlState};0_"), false));
+            Assert.True(tracker.Pending);
+        }
     }
 
     [Fact]

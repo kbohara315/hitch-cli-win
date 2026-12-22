@@ -209,7 +209,7 @@ public sealed class SessionControlTests
     public void Win32EnterThroughForwardKeyboardStartsActivity()
     {
         var rig = new Rig();
-        rig.Control.ForwardKeyboard("\x1b[13;0;13;1;0;0_"u8, () => false, () => { });
+        rig.Control.ForwardKeyboard("\x1b[13;28;13;1;0;0_"u8, () => false, () => { });
 
         Assert.True(rig.Ask("status").CommandRunning);
     }

@@ -163,7 +163,7 @@ internal sealed class UserInputTracker
         {
             var parts = sequence.Split(';');
             if (!down) return false;
-            if ((character is 10 or 13) && int.TryParse(parts[1], out var controlState)
+            if ((character is 10 or 13) && int.TryParse(parts[4], out var controlState)
                 && (controlState & 0x1f) != 0)
             {
                 if (track) _pending = true;
