@@ -156,7 +156,7 @@ public sealed class ActivityMonitorTests : IDisposable
         Assert.True(m.Snapshot().Guessed);
         var control = new SessionControl("s1", m, _transcript, _ => { }, () => { });
 
-        control.ForwardKeyboard("command\r"u8, () => false, () => { });
+        control.ForwardKeyboard("command\r"u8, () => InputTrackingMode.Track, () => { });
         _transcript.Append("new output\n"u8);
 
         Assert.True(m.Snapshot().CommandRunning);

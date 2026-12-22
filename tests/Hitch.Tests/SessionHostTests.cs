@@ -179,7 +179,8 @@ public sealed class SessionHostTests : IDisposable
             _input.Add(bytes.ToArray());
         }
         public Foreground GetForeground() => default;
-        public bool ShouldSkipInputTracking(bool hookedCommandPending) => hookedCommandPending;
+        public InputTrackingMode GetInputTrackingMode(bool hookedCommandPending) =>
+            hookedCommandPending ? InputTrackingMode.Skip : InputTrackingMode.Track;
         public void Stop() { Interlocked.Increment(ref _stopCalls); Exit(0); }
         public void Dispose() => Disposed = true;
 

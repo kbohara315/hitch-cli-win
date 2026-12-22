@@ -146,6 +146,15 @@ public sealed class UserInputTrackerTests
         tracker.Process("typed"u8, false);
         tracker.Process("\x1b[117;5u"u8, false);
         Assert.False(tracker.Pending);
+        foreach (var modifier in new[] { 69, 133 })
+        {
+            tracker.Process("typed"u8, false);
+            tracker.Process(Encoding.ASCII.GetBytes($"\x1b[99;{modifier}u"), false);
+            Assert.False(tracker.Pending);
+            tracker.Process("typed"u8, false);
+            tracker.Process(Encoding.ASCII.GetBytes($"\x1b[27;{modifier};99~"), false);
+            Assert.False(tracker.Pending);
+        }
         tracker.Process("typed"u8, false);
         Assert.True(tracker.Process("\x1b[27;1;13~"u8, false));
         Assert.True(tracker.Process("\x1b[13u"u8, false));

@@ -114,7 +114,7 @@ internal sealed class SessionHost(SessionStore store, Func<ShellLaunch, IManaged
                 var bytes = buffer.AsSpan(0, read);
                 if (bytes.Contains((byte)0x1c)) break;
                 var count = read;
-                control.ForwardKeyboard(bytes, () => shell.ShouldSkipInputTracking(activity.HookedCommandPending),
+                control.ForwardKeyboard(bytes, () => shell.GetInputTrackingMode(activity.HookedCommandPending),
                     () => shell.WriteInput(buffer.AsSpan(0, count)));
             }
             stop();

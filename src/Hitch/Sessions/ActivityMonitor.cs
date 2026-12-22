@@ -16,6 +16,7 @@ internal sealed class ActivityMonitor(string workingDirectory, Func<Foreground> 
     private string _cwd = workingDirectory;
     private bool _pending = true;
     private bool _hooked;
+    private long _hookedPromptCount;
     private int? _exitCode;
     private long _submittedAt = (clock ?? TimeProvider.System).GetTimestamp();
     private byte[]? _carry; // start of a marker cut across chunks
@@ -36,6 +37,7 @@ internal sealed class ActivityMonitor(string workingDirectory, Func<Foreground> 
     }
 
     public bool HookedCommandPending { get { lock (_gate) return _hooked && _pending; } }
+    public long HookedPromptCount { get { lock (_gate) return _hookedPromptCount; } }
 
     /// <summary>Call for each output chunk, after Transcript.Append.</summary>
     public void OutputReceived(ReadOnlySpan<byte> bytes)
@@ -149,6 +151,7 @@ internal sealed class ActivityMonitor(string workingDirectory, Func<Foreground> 
         if (!payload.StartsWith("file://localhost/"u8)) return;
         _pending = false;
         _hooked = true;
+        _hookedPromptCount++;
     }
 
     private static string? ParsePath(ReadOnlySpan<byte> payload)

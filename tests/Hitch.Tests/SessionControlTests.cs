@@ -34,7 +34,8 @@ public sealed class SessionControlTests
         public void Print(string text) { var bytes = Encoding.UTF8.GetBytes(text); Transcript.Append(bytes); Activity.OutputReceived(bytes); }
         public PipeResponse Send(params string[] keys) => Control.Handle(new PipeRequest("send-keys", keys)).Response;
         public PipeResponse Ask(string action, int? tail = null) => Control.Handle(new PipeRequest(action, Tail: tail)).Response;
-        public void Type(string text) => Control.ForwardKeyboard(Encoding.UTF8.GetBytes(text), () => false, () => { });
+        public void Type(string text, InputTrackingMode mode = InputTrackingMode.Track) =>
+            Control.ForwardKeyboard(Encoding.UTF8.GetBytes(text), () => mode, () => { });
     }
 
     [Fact]
@@ -183,7 +184,7 @@ public sealed class SessionControlTests
     public void Win32EnterThroughForwardKeyboardStartsActivity()
     {
         var rig = new Rig();
-        rig.Control.ForwardKeyboard("\x1b[13;28;13;1;0;0_"u8, () => false, () => { });
+        rig.Control.ForwardKeyboard("\x1b[13;28;13;1;0;0_"u8, () => InputTrackingMode.Track, () => { });
 
         Assert.True(rig.Ask("status").CommandRunning);
     }
@@ -196,7 +197,36 @@ public sealed class SessionControlTests
 
         Assert.False(rig.Send("C-u").Ok);
         Assert.True(rig.Control.Handle(new PipeRequest("send-keys", ["C-u"], Force: true)).Response.Ok);
-        rig.Control.ForwardKeyboard("\u001b[I"u8, () => false, () => { });
+        rig.Control.ForwardKeyboard("\u001b[I"u8, () => InputTrackingMode.Track, () => { });
+
+        Assert.True(rig.Send("echo agent").Ok);
+    }
+
+    [Fact]
+    public void TrackUntilPromptProtectsContinuationButExpiresAtTheNextPrompt()
+    {
+        var rig = new Rig();
+        rig.Prompt(Cwd);
+        rig.Type("continuation", InputTrackingMode.TrackUntilPrompt);
+        Assert.False(rig.Send("echo agent").Ok);
+
+        rig.Prompt(Cwd);
+        Assert.True(rig.Send("echo agent").Ok);
+
+        var permanent = new Rig();
+        permanent.Prompt(Cwd);
+        permanent.Type("typed", InputTrackingMode.Track);
+        permanent.Prompt(Cwd);
+        Assert.False(permanent.Send("echo agent").Ok);
+    }
+
+    [Fact]
+    public void TrackUntilPromptClearsSingleCharacterReadAfterItsPromptMarker()
+    {
+        var rig = new Rig();
+        rig.Prompt(Cwd);
+        rig.Type("q", InputTrackingMode.TrackUntilPrompt);
+        rig.Prompt(Cwd);
 
         Assert.True(rig.Send("echo agent").Ok);
     }
@@ -251,6 +281,19 @@ public sealed class SessionControlTests
         var rig = new Rig();
         rig.Send("x", "Enter");
         rig.Print("one\ntwo\nthree\nfour\nfive\n");
+        rig.Foreground = new Foreground("npm test", null, true);
+
+        var output = rig.Ask("context").Output!;
+
+        Assert.DoesNotContain("--- active output ---", output);
+    }
+
+    [Fact]
+    public void ContextDoesNotRepeatUnboundedActiveOutputWhenItsDisplayTailIsTruncated()
+    {
+        var rig = new Rig();
+        rig.Send("x", "Enter");
+        rig.Print(new string('z', 2500) + "\n");
         rig.Foreground = new Foreground("npm test", null, true);
 
         var output = rig.Ask("context").Output!;

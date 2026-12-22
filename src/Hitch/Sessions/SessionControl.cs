@@ -1,4 +1,5 @@
 using Hitch.Protocol;
+using Hitch.Terminals;
 
 namespace Hitch.Sessions;
 
@@ -12,6 +13,7 @@ internal sealed class SessionControl(string sessionId, ActivityMonitor activity,
     private const int MeasureAbove = 100_000;
     private readonly object _inputGate = new();
     private readonly UserInputTracker _userInput = new();
+    private long? _pendingUntilPrompt;
 
     public ControlReply Handle(PipeRequest request)
     {
@@ -44,8 +46,9 @@ internal sealed class SessionControl(string sessionId, ActivityMonitor activity,
                     var recent = transcript.Tail(request.Tail ?? DefaultTail);
                     var nl = Environment.NewLine;
                     var running = state.CommandRunning ? $"running: {state.ActiveCommand}" : "idle";
-                    var active = state.CommandRunning ? BoundOutputTail(transcript.CommandTail(5)) : string.Empty;
-                    if (active.Length > 0 && recent.Contains(active, StringComparison.Ordinal)) active = string.Empty;
+                    var activeTail = state.CommandRunning ? transcript.CommandTail(5) : string.Empty;
+                    if (activeTail.Length > 0 && recent.Contains(activeTail, StringComparison.Ordinal)) activeTail = string.Empty;
+                    var active = BoundOutputTail(activeTail);
                     var head = $"session: {sessionId}{nl}cwd: {state.WorkingDirectory}{nl}command: {running}"
                                + (active.Length > 0 ? $"{nl}--- active output ---{nl}{active}" : string.Empty);
                     return Reply(Fit(recent, tail => new PipeResponse(true, SessionId: sessionId,
@@ -77,6 +80,7 @@ internal sealed class SessionControl(string sessionId, ActivityMonitor activity,
         // One agent at a time: the idle check and the send are a unit, so a second sender sees the first one's command as running.
         lock (_inputGate)
         {
+            RefreshPromptBoundPending();
             var state = activity.Snapshot();
             if (_userInput.Pending && !request.Force)
                 return new PipeResponse(false,
@@ -93,20 +97,47 @@ internal sealed class SessionControl(string sessionId, ActivityMonitor activity,
             }
             position = transcript.Position;
             activity.InputSent(encoded);
-            if (encoded.Any(b => b is (byte)'\r' or (byte)'\n' or 3 or 21)) _userInput.Clear();
+            if (encoded.Any(b => b is (byte)'\r' or (byte)'\n' or 3 or 21))
+            {
+                _userInput.Clear();
+                _pendingUntilPrompt = null;
+            }
             writeInput(encoded);
         }
         return new PipeResponse(true, "Input sent.", SessionId: sessionId, Position: position);
     }
 
     /// <summary>Forwards physical keyboard input under the same gate as agent validation and writes.</summary>
-    public void ForwardKeyboard(ReadOnlySpan<byte> bytes, Func<bool> shouldSkipTracking, Action write)
+    public void ForwardKeyboard(ReadOnlySpan<byte> bytes, Func<InputTrackingMode> getTrackingMode, Action write)
     {
         lock (_inputGate)
         {
-            var submitted = _userInput.Process(bytes, shouldSkipTracking());
-            if (submitted) activity.InputSent("\r"u8);
+            RefreshPromptBoundPending();
+            var promptCount = activity.HookedPromptCount;
+            var mode = getTrackingMode();
+            var wasPending = _userInput.Pending;
+            var submitted = _userInput.Process(bytes, mode == InputTrackingMode.Skip);
+            if (submitted)
+            {
+                _pendingUntilPrompt = null;
+                activity.InputSent("\r"u8);
+            }
+            else if (!_userInput.Pending)
+                _pendingUntilPrompt = null;
+            else if (mode == InputTrackingMode.Track && _userInput.Pending)
+                _pendingUntilPrompt = null;
+            else if (mode == InputTrackingMode.TrackUntilPrompt && !wasPending && _userInput.Pending)
+                _pendingUntilPrompt = promptCount;
             write();
+        }
+    }
+
+    private void RefreshPromptBoundPending()
+    {
+        if (_pendingUntilPrompt is { } count && activity.HookedPromptCount > count)
+        {
+            _userInput.Clear();
+            _pendingUntilPrompt = null;
         }
     }
 

@@ -158,13 +158,13 @@ public sealed class UnixTerminalTests
 
         s.Terminal.WriteInput("sleep 30\n"u8);
         WaitForForeground(s.Terminal, "sleep");
-        Assert.False(s.Terminal.ShouldSkipInputTracking(true)); // foreground program, canonical input remains typeahead
+        Assert.Equal(InputTrackingMode.Track, s.Terminal.GetInputTrackingMode(true)); // canonical input remains typeahead
 
         s.Terminal.WriteInput([0x03]);
         WaitForForeground(s.Terminal, null);
         s.Terminal.WriteInput("stty -icanon -echo; sleep 30\n"u8);
         WaitForForeground(s.Terminal, "sleep");
-        Assert.True(s.Terminal.ShouldSkipInputTracking(true)); // tcgetattr(master) sees the slave's raw mode
+        Assert.Equal(InputTrackingMode.Skip, s.Terminal.GetInputTrackingMode(true)); // raw foreground program input is not shell input
     }
 
     [Fact]
@@ -198,14 +198,14 @@ public sealed class UnixTerminalTests
         s.WaitFor("READY> ");
         s.Terminal.WriteInput("stty -icanon -echo; read -n1 answer\n"u8);
         var sw = Stopwatch.StartNew();
-        while (!s.Terminal.ShouldSkipInputTracking(true))
+        while (s.Terminal.GetInputTrackingMode(true) != InputTrackingMode.TrackUntilPrompt)
         {
             Assert.True(sw.ElapsedMilliseconds < 5000, "shell builtin did not enter non-canonical mode");
             Thread.Sleep(20);
         }
 
-        Assert.False(s.Terminal.ShouldSkipInputTracking(false)); // same foreground group, so shell input remains trackable
-        Assert.True(s.Terminal.ShouldSkipInputTracking(true)); // a pending hooked command still skips raw-mode input
+        Assert.Equal(InputTrackingMode.Track, s.Terminal.GetInputTrackingMode(false));
+        Assert.Equal(InputTrackingMode.TrackUntilPrompt, s.Terminal.GetInputTrackingMode(true));
         s.Terminal.WriteInput("q"u8);
     }
 

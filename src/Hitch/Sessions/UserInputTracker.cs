@@ -26,9 +26,9 @@ internal sealed class UserInputTracker
     }
 
     /// <returns>True when this input submits a command line.</returns>
-    public bool Process(ReadOnlySpan<byte> bytes, bool commandRunning)
+    public bool Process(ReadOnlySpan<byte> bytes, bool skipTracking)
     {
-        if (commandRunning)
+        if (skipTracking)
         {
             _state = State.Ground;
             _win32State = State.Ground;
@@ -159,6 +159,7 @@ internal sealed class UserInputTracker
         var parameters = sequence.Split(';');
         if ((final is (byte)'~' or (byte)'u') && TryModifiedKey(parameters, final, out var code, out var modifier))
         {
+            if (modifier > 0) modifier = ((modifier - 1) & ~(64 | 128)) + 1;
             if (track && (code is 5 or 6)) { _pending = true; return false; }
             if (modifier == 5 && (code is 3 or 21 or 99 or 117)) { _pending = false; return false; } // Ctrl+C/U in modifyOtherKeys or kitty form
             if (modifier == 5 && (code is 15 or 111)) { if (track) _pending = false; return track; }
