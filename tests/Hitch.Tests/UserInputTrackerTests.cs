@@ -351,9 +351,26 @@ public sealed class UserInputTrackerTests
     {
         foreach (var sequence in new[] { "\x1b[C", "\x1bOC", "\x1b[1;5C" })
         {
-            var tracker = new UserInputTracker();
+            var tracker = new UserInputTracker(windows: true);
             tracker.Process(Encoding.ASCII.GetBytes(sequence), false);
             Assert.True(tracker.Pending);
+        }
+
+        foreach (var sequence in new[] { "\x1b[C", "\x1bOC", "\x1b[1;5C" })
+        {
+            var tracker = new UserInputTracker(windows: false);
+            tracker.Process(Encoding.ASCII.GetBytes(sequence), false);
+            Assert.False(tracker.Pending);
+        }
+
+        foreach (var sequence in new[] { "\x1b[C", "\x1bOC", "\x1b[1;5C" })
+        {
+            var quoted = new UserInputTracker(windows: false);
+            quoted.Process("\x16"u8, false);
+            quoted.Process(Encoding.ASCII.GetBytes(sequence), false);
+            Assert.True(quoted.Pending);
+            quoted.Process("\x03"u8, false);
+            Assert.False(quoted.Pending);
         }
 
         var left = new UserInputTracker();

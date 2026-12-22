@@ -15,7 +15,9 @@ internal sealed class UserInputTracker
     private bool _pending;
     private bool _escapeSplit;
     private bool _quoteNext;
+    private readonly bool _windows;
 
+    public UserInputTracker(bool? windows = null) => _windows = windows ?? OperatingSystem.IsWindows();
     public bool Pending => _pending;
     public void Clear()
     {
@@ -111,7 +113,8 @@ internal sealed class UserInputTracker
         if (state == State.Ss3)
         {
             if (track && ConsumeQuoted()) { state = State.Ground; return; }
-            if (track && (b is (byte)'A' or (byte)'B' or (byte)'C' or (byte)'P' or (byte)'Q' or (byte)'R' or (byte)'S')) _pending = true;
+            if (track && (b is (byte)'A' or (byte)'B' or (byte)'P' or (byte)'Q' or (byte)'R' or (byte)'S')) _pending = true;
+            if (track && _windows && b == (byte)'C') _pending = true;
             state = State.Ground;
             return;
         }
@@ -264,7 +267,7 @@ internal sealed class UserInputTracker
         if (final is (byte)'R' or (byte)'I' or (byte)'O' or (byte)'c') return false;
         if (final == (byte)'C')
         {
-            if (track && !ConsumeQuoted()) _pending = true;
+            if (track && !ConsumeQuoted() && _windows) _pending = true;
             return false;
         }
         if (final is (byte)'D' or (byte)'H' or (byte)'F')
