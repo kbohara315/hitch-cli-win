@@ -70,7 +70,7 @@ internal sealed class CommandWait(Func<PipeRequest, Task<PipeResponse>> ask)
     internal static bool KeysSubmitted(IReadOnlyList<string> keys)
     {
         var bytes = KeyEncoder.Encode(keys);
-        return bytes.Contains((byte)'\r') || bytes.Contains((byte)'\n')
+        return bytes.Contains((byte)'\r') || bytes.Contains((byte)'\n') || bytes.Contains(15)
             // C-m is an alias even though KeyEncoder's named-key switch is case-sensitive.
             || keys.Any(key => key.Equals("C-m", StringComparison.OrdinalIgnoreCase));
     }

@@ -108,10 +108,19 @@ public sealed class CliArgumentTests
     [Theory]
     [InlineData("true\nfalse")]
     [InlineData("true\rfalse")]
+    [InlineData("true\u000f false")]
+    [InlineData("true\u001b false")]
     public void RunRejectsMultilineCommands(string command)
     {
         var parsed = Program.ParseRun(["-t", "1", command]);
         Assert.Contains("join commands with ';' or '&&'", parsed.Error, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void RunAllowsTabButRejectsOtherControlCharacters()
+    {
+        Assert.Null(Program.ParseRun(["-t", "1", "printf\tok"]).Error);
+        Assert.NotNull(Program.ParseRun(["-t", "1", "printf\u0001ok"]).Error);
     }
 
     [Theory]
@@ -129,6 +138,7 @@ public sealed class CliArgumentTests
         Assert.True(Program.HasMultipleSubmissions(["first", "Enter", "second"]));
         Assert.True(Program.HasMultipleSubmissions(["first\r\nsecond"]));
         Assert.True(Program.HasMultipleSubmissions(["first", "Enter", "second", "Enter"]));
+        Assert.True(Program.HasMultipleSubmissions(["first", "C-o", "second"]));
     }
 
     [Fact]
@@ -136,5 +146,6 @@ public sealed class CliArgumentTests
     {
         Assert.False(Program.HasMultipleSubmissions(["first", "Enter"]));
         Assert.False(Program.HasMultipleSubmissions(["first"]));
+        Assert.False(Program.HasMultipleSubmissions(["first", "C-o"]));
     }
 }

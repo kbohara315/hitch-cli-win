@@ -147,6 +147,7 @@ public sealed class CommandWaitTests
 
     [Theory]
     [InlineData("C-j")]
+    [InlineData("C-o")]
     [InlineData("c-m")]
     public void RecognizesEncodedLineSubmissionKeys(string key)
     {

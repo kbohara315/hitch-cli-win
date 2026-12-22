@@ -248,9 +248,9 @@ internal static class Program
     internal static bool HasMultipleSubmissions(string[] keys)
     {
         var bytes = KeyEncoder.Encode(keys);
-        var count = bytes.Count(value => value is (byte)'\r' or (byte)'\n');
+        var count = bytes.Count(value => value is (byte)'\r' or (byte)'\n' or 15);
         return count > 1 || bytes.Select((value, index) => (value, index))
-            .Any(item => (item.value is (byte)'\r' or (byte)'\n') && item.index != bytes.Length - 1);
+            .Any(item => (item.value is (byte)'\r' or (byte)'\n' or 15) && item.index != bytes.Length - 1);
     }
 
     internal sealed record RunArgs(string? Target, int Wait, int Tail, string? Command, string? Error);
@@ -290,9 +290,9 @@ internal static class Program
             else break;
         }
         var command = string.Join(' ', args[index..]);
-        if (command.Contains('\r') || command.Contains('\n'))
+        if (command.Any(character => char.IsControl(character) && character != '\t'))
             return new RunArgs(target, wait, tail, command,
-                "hitch: run accepts one command line; join commands with ';' or '&&', or put them in a script file.");
+                "hitch: run rejects control characters except Tab; join commands with ';' or '&&', or use a script file.");
         return new RunArgs(target, wait, tail, command, string.IsNullOrWhiteSpace(command)
             ? $"hitch: command is required. {usage}" : null);
     }
