@@ -138,12 +138,13 @@ internal static class ShellLauncher
         if [[ $__hitch_user_zdotdir_set == 1 ]]; then ZDOTDIR=$__hitch_user_zdotdir; else unset ZDOTDIR; fi
 
         function __hitch_emit_markers {
-            local __hitch_status=$?
+            local __hitch_status=${1-$?}
             printf '\033]7;exit:%d\007' "$__hitch_status"
             printf '\033]7;file://localhost%s\007' "${PWD//%/%25}"
             return 0
         }
         function __hitch_install_prompt_hook {
+            local __hitch_status=$?
             local __hitch_hook
             local -a __hitch_user_hooks
             unfunction __hitch_install_prompt_hook
@@ -154,6 +155,9 @@ internal static class ShellLauncher
             unalias hitch unhitch 2>/dev/null || true
             function hitch { "$HITCH_EXE" "$@" }
             function unhitch { hitch off }
+            # zsh snapshots hook functions at prompt start, so emit here once; later prompts use the appended last hook.
+            __hitch_emit_markers "$__hitch_status"
+            return 0
         }
         # shortcut: .zshrc may replace precmd_functions and discard this installer; Hitch then uses its existing completion guess.
         precmd_functions+=(__hitch_install_prompt_hook)

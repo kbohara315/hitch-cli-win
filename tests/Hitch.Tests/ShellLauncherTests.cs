@@ -224,6 +224,21 @@ public sealed class ShellLauncherTests : IDisposable
     }
 
     [Fact]
+    public async Task ZshFirstInteractivePromptEmitsMarkers()
+    {
+        if (OperatingSystem.IsWindows() || !File.Exists("/usr/bin/zsh")) return;
+        var home = Path.Combine(_directory, "zsh-first-prompt-home");
+        Directory.CreateDirectory(home);
+        File.WriteAllText(Path.Combine(home, ".zshrc"), "function user_prompt { print -n -- FIRST-HOOK }\nprecmd_functions+=(user_prompt)\n");
+        var result = await RunInteractiveZshAsync(home, Prepare("zsh"), home, "print -r -- FIRST-COMMAND", "exit");
+        var marker = result.Output.IndexOf("\u001b]7;exit:", StringComparison.Ordinal);
+        var command = result.Output.IndexOf("FIRST-COMMAND", StringComparison.Ordinal);
+        Assert.Equal(0, result.ExitCode);
+        Assert.Contains("\u001b]7;exit:0\a\u001b]7;file://localhost", result.Output, StringComparison.Ordinal);
+        Assert.True(marker >= 0 && command > marker, result.Output + result.Error);
+    }
+
+    [Fact]
     public async Task ZshSupportsAddZshHookRegistration()
     {
         if (OperatingSystem.IsWindows() || !File.Exists("/usr/bin/zsh")) return;
