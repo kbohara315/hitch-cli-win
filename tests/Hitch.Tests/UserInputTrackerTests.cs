@@ -10,7 +10,7 @@ public sealed class UserInputTrackerTests
     public void IgnoresTerminalRepliesAndCursorMotionButTracksHistoryAndTab()
     {
         var tracker = new UserInputTracker();
-        tracker.Process(Encoding.ASCII.GetBytes("\x1b[12;4R\x1b[I\x1b[?1;2c\x1b[57364;3u"), false);
+        tracker.Process(Encoding.ASCII.GetBytes("\x1b[12;4R\x1b[13;28R\x1b[I\x1b[?1;2c"), false);
         Assert.False(tracker.Pending);
         tracker.Process("\x1b[A"u8, false);
         Assert.True(tracker.Pending);
@@ -150,6 +150,7 @@ public sealed class UserInputTrackerTests
         foreach (var bytes in new byte[][]
                  {
                      [(byte)22], // Ctrl+V
+                     [(byte)26], // Ctrl+Z
                      [(byte)0x1b, (byte)'e'], // Alt+E
                      [(byte)0x1b, (byte)'v'], // Alt+V
                      "\x1b[86;47;22;1;4;0_"u8.ToArray(), // Win32 Ctrl+V
@@ -178,7 +179,7 @@ public sealed class UserInputTrackerTests
     [Fact]
     public void KnownHarmlessControlAndAltShortcutsLeaveAnEmptyLineUnlocked()
     {
-        foreach (var control in new byte[] { 1, 2, 4, 5, 6, 8, 11, 12, 21, 23, 26, 27, 28, 127 })
+        foreach (var control in new byte[] { 1, 2, 4, 5, 6, 8, 11, 12, 21, 23, 27, 28, 127 })
         {
             var tracker = new UserInputTracker();
             tracker.Process(new[] { control }, false);
@@ -228,6 +229,57 @@ public sealed class UserInputTrackerTests
         tracker.Clear();
         tracker.Process("\x1b[1~\x1b[4~\x1b[3~"u8, false);
         Assert.False(tracker.Pending);
+    }
+
+    [Fact]
+    public void FunctionKeysSetPendingAcrossEscapeAndWin32Protocols()
+    {
+        foreach (var key in new[] { 'P', 'Q', 'R', 'S' })
+        {
+            var tracker = new UserInputTracker();
+            tracker.Process(Encoding.ASCII.GetBytes($"\x1bO{key}"), false);
+            Assert.True(tracker.Pending);
+        }
+
+        foreach (var final in new[] { 'P', 'Q', 'S' })
+        {
+            var tracker = new UserInputTracker();
+            tracker.Process(Encoding.ASCII.GetBytes($"\x1b[{final}"), false);
+            Assert.True(tracker.Pending);
+        }
+
+        foreach (var key in Enumerable.Range(11, 14))
+        foreach (var sequence in new[] { $"\x1b[{key}~", $"\x1b[{key};2~" })
+        {
+            var tracker = new UserInputTracker();
+            tracker.Process(Encoding.ASCII.GetBytes(sequence), false);
+            Assert.True(tracker.Pending);
+        }
+
+        foreach (var key in Enumerable.Range(57364, 12))
+        {
+            var tracker = new UserInputTracker();
+            tracker.Process(Encoding.ASCII.GetBytes($"\x1b[{key}u"), false);
+            Assert.True(tracker.Pending);
+        }
+
+        foreach (var sequence in new[] { "\x1b[1084::118;5u", "\x1b[101:69;4u" })
+        {
+            var tracker = new UserInputTracker();
+            tracker.Process(Encoding.ASCII.GetBytes(sequence), false);
+            Assert.True(tracker.Pending);
+        }
+
+        foreach (var virtualKey in Enumerable.Range(112, 12).Append(39))
+        {
+            var tracker = new UserInputTracker();
+            tracker.Process(Encoding.ASCII.GetBytes($"\x1b[{virtualKey};0;0;1;0;0_"), false);
+            Assert.True(tracker.Pending);
+        }
+
+        var report = new UserInputTracker();
+        report.Process("\x1b[13;28R"u8, false);
+        Assert.False(report.Pending);
     }
 
     [Fact]
@@ -357,6 +409,27 @@ public sealed class UserInputTrackerTests
             tracker.Process(Key(character), false);
 
         Assert.False(tracker.Pending);
+    }
+
+    [Fact]
+    public void ShiftFlagsDoNotBypassWin32ReplyOrPasteParsing()
+    {
+        static byte[] Key(int character, int controlState) =>
+            Encoding.ASCII.GetBytes($"\x1b[0;0;{character};1;{controlState};0_");
+
+        var reply = new UserInputTracker();
+        foreach (var character in "\x1b[13;28R")
+            reply.Process(Key(character, character == '\x1b' ? 0 : 0x10), false);
+        Assert.False(reply.Pending);
+
+        var paste = new UserInputTracker();
+        foreach (var character in "\x1b[200~")
+            paste.Process(Key(character, 0), false);
+        foreach (var character in "\x1b[201~")
+            paste.Process(Key(character, 0x10), false);
+        Assert.False(paste.Pending);
+        paste.Process(Key('x', 0), false);
+        Assert.True(paste.Pending);
     }
 
     [Fact]

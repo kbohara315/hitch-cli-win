@@ -106,7 +106,7 @@ internal sealed class UserInputTracker
         }
         if (state == State.Ss3)
         {
-            if (track && (b is (byte)'A' or (byte)'B')) _pending = true;
+            if (track && (b is (byte)'A' or (byte)'B' or (byte)'P' or (byte)'Q' or (byte)'R' or (byte)'S')) _pending = true;
             state = State.Ground;
             return;
         }
@@ -144,7 +144,7 @@ internal sealed class UserInputTracker
             _pending = false;
             submitted = true;
         }
-        else if (character is 1 or 2 or 4 or 5 or 6 or 8 or 11 or 12 or 21 or 23 or 26 or 27 or 28 or 127) return;
+        else if (character is 1 or 2 or 4 or 5 or 6 or 8 or 11 or 12 or 21 or 23 or 27 or 28 or 127) return;
         else if (track) _pending = true;
     }
 
@@ -168,7 +168,8 @@ internal sealed class UserInputTracker
         {
             var parts = sequence.Split(';');
             if (!down) return false;
-            if (character != 0 && int.TryParse(parts[4], out var controlState))
+            if (character != 0 && _win32State == State.Ground && !_win32Paste
+                && int.TryParse(parts[4], out var controlState))
             {
                 var modifiers = controlState & 0x1f;
                 var alt = (modifiers & 0x3) != 0;
@@ -188,13 +189,30 @@ internal sealed class UserInputTracker
                 }
             }
             if (character != 0) return ProcessDecodedCharacter(character, track);
-            if (track && (parts[0] is "33" or "34" or "38" or "40")) _pending = true;
+            if (track && (parts[0] is "33" or "34" or "38" or "39" or "40"
+                || int.TryParse(parts[0], out var virtualKey) && virtualKey is >= 112 and <= 123))
+                _pending = true;
             return false;
         }
         var parameters = sequence.Split(';');
+        if (final == (byte)'u' && parameters[0].Contains(':'))
+        {
+            if (track) _pending = true;
+            return false;
+        }
+        if (final == (byte)'~' && int.TryParse(parameters[0], out var functionKey)
+            && functionKey is >= 11 and <= 24)
+        {
+            if (track) _pending = true;
+            return false;
+        }
         if ((final is (byte)'~' or (byte)'u') && TryModifiedKey(parameters, final, out var code, out var modifier))
         {
-            if (final == (byte)'u' && code is >= 57364 and <= 57387) return false; // Kitty F1-F24
+            if (final == (byte)'u' && code is >= 57364 and <= 57387)
+            {
+                if (track) _pending = true;
+                return false;
+            }
             if (modifier > 0) modifier = ((modifier - 1) & ~(64 | 128)) + 1;
             if (track && (code is 5 or 6)) { _pending = true; return false; }
             if (modifier == 1) return TrackKeyCode(code, track);
@@ -206,6 +224,11 @@ internal sealed class UserInputTracker
                 return submitted;
             }
             if (modifier == 3 && IsHarmlessAltKey(code)) return false;
+            if (track) _pending = true;
+            return false;
+        }
+        if (sequence.Length == 0 && (final is (byte)'P' or (byte)'Q' or (byte)'S'))
+        {
             if (track) _pending = true;
             return false;
         }
