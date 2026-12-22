@@ -95,7 +95,11 @@ hitch.exe send-keys -t <session-id> C-c
 hitch.exe kill <session-id>
 ```
 
-`run` types the command, presses Enter and waits 60 seconds by default (`--wait SECONDS` changes it). It never forces: if the user is typing or a program is running, input is refused and the user's half-typed text is left alone. Without `-t`, it works only when exactly one session is live. It ends with a line such as `[hitch] finished, exit 1 · session 2 · /path`. Exit status is reported in Bash and zsh only; PowerShell and CMD show none, so check the output. Use `send-keys` for keys such as `C-c`, for restarting servers, and for answering a running program with `--force`. `send-keys --wait` without `Enter` reports `typed, not submitted`.
+`run` types the command, presses Enter and waits 60 seconds by default (`--wait SECONDS` changes it). It never forces. It takes one command line with no newlines: join commands with `;` or `&&`, or run a script file. Without `-t`, it works only when exactly one session is live. It ends with a line such as `[hitch] finished, exit 1 · session 2 · /path`. Exit status is reported in Bash and zsh only; PowerShell and CMD show none, so check the output.
+
+If the user has a half-typed line in a session, every agent key is refused there, `C-c` included, and the user's text is left alone. Do not get around this with `--force`, `C-c` or `C-u`: ask the user or use another session. A busy refusal, while a command runs, shows that command and its last lines. Typeahead protection does not apply on Windows.
+
+Use `send-keys` for keys such as `C-c`, for restarting servers, and for answering a running program with `--force`. `send-keys --wait` accepts one submission unless `--force` is given; without `Enter` it reports `typed, not submitted`.
 
 Run `hitch.exe setup` for an explicit, confirmed installation of the PowerShell profiles and CMD wrapper. Setup backs up modified files and adds its wrapper directory to the user PATH; `hitch.exe setup --yes` skips only the confirmation prompt. The built-in `hitch.exe --skill` prints agent instructions. Install the agent skill separately with `hitch setup skill`.
 
