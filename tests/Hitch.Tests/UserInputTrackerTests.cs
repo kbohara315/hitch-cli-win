@@ -404,6 +404,28 @@ public sealed class UserInputTrackerTests
     }
 
     [Fact]
+    public void BareAltPAndAltRightBracketSetPending()
+    {
+        foreach (var bytes in new[] { "\x1bP"u8.ToArray(), "\x1b]"u8.ToArray() })
+        {
+            var tracker = new UserInputTracker();
+            tracker.Process(bytes, false);
+            Assert.True(tracker.Pending);
+        }
+    }
+
+    [Fact]
+    public void SplitEscapeThenHarmlessAltLetterIsTrackedAsOrdinaryInput()
+    {
+        var tracker = new UserInputTracker();
+        tracker.Process("\x1b"u8, false);
+
+        tracker.Process("f"u8, false);
+
+        Assert.True(tracker.Pending);
+    }
+
+    [Fact]
     public void InputToHookedRunningProgramIsNotCounted()
     {
         var tracker = new UserInputTracker();

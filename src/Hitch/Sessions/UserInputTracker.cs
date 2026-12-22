@@ -44,10 +44,7 @@ internal sealed class UserInputTracker
             var b = bytes[i];
             var carriedEscape = i == 0 && _escapeSplit;
             if (carriedEscape && b is not (byte)'[' and not (byte)'O')
-            {
                 _state = State.Ground;
-                if (IsHarmlessAltKey(b)) continue;
-            }
             ProcessByte(b, true, ref submitted, ref _state, _csi, ref _paste,
                 !carriedEscape && i + 1 < bytes.Length,
                 i + 1 < bytes.Length ? bytes[i + 1] : (byte)0);
@@ -101,9 +98,7 @@ internal sealed class UserInputTracker
                 _ => State.Ground
             };
             csi.Clear();
-            if (state == State.Ground && IsHarmlessAltKey(b))
-                return;
-            if (state == State.Ground && b is not (byte)'[' and not (byte)'O' and not (byte)']' and not (byte)'P')
+            if (state == State.Ground && !IsHarmlessAltKey(b))
             {
                 if (track) _pending = true;
             }
