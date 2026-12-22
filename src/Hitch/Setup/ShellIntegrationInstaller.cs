@@ -2,10 +2,15 @@ namespace Hitch.Setup;
 
 public sealed class ShellIntegrationInstaller
 {
+    // Windows keeps the original markers. On Unix the original Hitch owns them in ~/.bashrc, so ours differ.
     private const string StartMarker = "# >>> hitch shell integration >>>";
     private const string EndMarker = "# <<< hitch shell integration <<<";
+    private const string UnixStartMarker = "# >>> hitch-cli-win shell integration >>>";
+    private const string UnixEndMarker = "# <<< hitch-cli-win shell integration <<<";
+    private const string OwnOldBlockSignature = ".local/share/hitch/app/hitch";
     private readonly string _root;
     private readonly string _documentsDirectory;
+    private readonly string? _loginShell;
     private readonly Action<string> _addUserPath;
     private readonly Action _notifyEnvironmentChanged;
     private readonly HashSet<string> _addedUserPaths = new(StringComparer.OrdinalIgnoreCase);
@@ -14,12 +19,14 @@ public sealed class ShellIntegrationInstaller
         string? root = null,
         string? documentsDirectory = null,
         Action<string>? addUserPath = null,
-        Action? notifyEnvironmentChanged = null)
+        Action? notifyEnvironmentChanged = null,
+        string? loginShell = null)
     {
-        _root = root ?? (OperatingSystem.IsLinux()
+        _loginShell = loginShell ?? Environment.GetEnvironmentVariable("SHELL");
+        _root = root ?? (!OperatingSystem.IsWindows()
             ? Path.Combine(Environment.GetEnvironmentVariable("HOME") ?? throw new InvalidOperationException("HOME must be set for Hitch setup."), ".local", "share", "hitch")
             : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Hitch"));
-        _documentsDirectory = documentsDirectory ?? (OperatingSystem.IsLinux()
+        _documentsDirectory = documentsDirectory ?? (!OperatingSystem.IsWindows()
             ? Environment.GetEnvironmentVariable("HOME") ?? string.Empty
             : Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments));
         _addUserPath = addUserPath ?? AddUserPath;
@@ -37,8 +44,8 @@ public sealed class ShellIntegrationInstaller
         var executable = executablePath ?? ResolveExecutable();
         if (requireConfirmation)
         {
-            Console.WriteLine(OperatingSystem.IsLinux()
-                ? "Hitch setup will install Bash integration, add Hitch to ~/.local/bin, and back up files before changing them."
+            Console.WriteLine(!OperatingSystem.IsWindows()
+                ? "Hitch setup will install Bash/Zsh integration, add Hitch to ~/.local/bin, and back up files before changing them."
                 : "Hitch setup will install PowerShell profile functions and a CMD wrapper, add Hitch to your user PATH, and back up files before changing them.");
             Console.Write("Continue? [y/N] ");
             var answer = Console.ReadLine();
@@ -50,8 +57,8 @@ public sealed class ShellIntegrationInstaller
             }
         }
 
-        if (OperatingSystem.IsLinux())
-            return await InstallBashAsync(executable, cancellationToken);
+        if (!OperatingSystem.IsWindows())
+            return await InstallUnixAsync(executable, cancellationToken);
 
         var appDirectory = Path.Combine(_root, "app");
         var binDirectory = Path.Combine(_root, "bin");
@@ -83,8 +90,8 @@ public sealed class ShellIntegrationInstaller
         return true;
     }
 
-    [System.Runtime.Versioning.SupportedOSPlatform("linux")]
-    private async Task<bool> InstallBashAsync(string executable, CancellationToken cancellationToken)
+    [System.Runtime.Versioning.UnsupportedOSPlatform("windows")]
+    private async Task<bool> InstallUnixAsync(string executable, CancellationToken cancellationToken)
     {
         var appDirectory = Path.Combine(_root, "app");
         var binDirectory = Path.Combine(_documentsDirectory, ".local", "bin");
@@ -97,21 +104,7 @@ public sealed class ShellIntegrationInstaller
             File.Copy(executable, installedExecutable, overwrite: true);
             File.SetUnixFileMode(installedExecutable, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
         }
-        var helperSource = Path.Combine(AppContext.BaseDirectory, "hitch-pty");
-        if (File.Exists(helperSource))
-        {
-            var helperTarget = Path.Combine(appDirectory, "hitch-pty");
-            if (!FilesMatch(helperSource, helperTarget))
-            {
-                BackupIfPresent(helperTarget);
-                File.Copy(helperSource, helperTarget, overwrite: true);
-            }
-            File.SetUnixFileMode(helperTarget, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
-        }
-        else
-        {
-            throw new FileNotFoundException($"Linux PTY helper was not found at '{helperSource}'. Install the complete Hitch Linux package.");
-        }
+        File.Delete(Path.Combine(appDirectory, "hitch-pty")); // the old Linux helper is gone
         var commandPath = Path.Combine(binDirectory, "hitch");
         var commandLinkTarget = new FileInfo(commandPath).LinkTarget;
         var pointsToInstalled = commandLinkTarget is not null
@@ -131,20 +124,27 @@ public sealed class ShellIntegrationInstaller
         if (!pointsToInstalled)
             File.CreateSymbolicLink(commandPath, installedExecutable);
 
-        var profile = Path.Combine(_documentsDirectory, ".bashrc");
-        Directory.CreateDirectory(Path.GetDirectoryName(profile)!);
-        var oldText = File.Exists(profile) ? await File.ReadAllTextAsync(profile, cancellationToken) : string.Empty;
-        var block = CreateBashBlock(installedExecutable);
-        await WriteIfChangedAsync(profile, ReplaceMarkedBlock(oldText, block), cancellationToken);
-        Console.WriteLine("Bash integration installed. Restart Bash or source ~/.bashrc.");
+        var block = CreateUnixBlock(installedExecutable);
+        // zsh is only configured when the user runs it: never create ~/.zshrc for someone who does not.
+        var zshrc = Path.Combine(_documentsDirectory, ".zshrc");
+        foreach (var profile in new[] { Path.Combine(_documentsDirectory, ".bashrc"), zshrc })
+        {
+            var exists = File.Exists(profile);
+            if (profile == zshrc && !exists && Path.GetFileName(_loginShell) != "zsh")
+                continue;
+            var text = exists ? await File.ReadAllTextAsync(profile, cancellationToken) : string.Empty;
+            await WriteIfChangedAsync(profile, ReplaceMarkedBlock(RemoveOwnOldBlock(text), block, UnixStartMarker, UnixEndMarker), cancellationToken);
+        }
+        Console.WriteLine("Shell integration installed. Restart your shell or source ~/.bashrc / ~/.zshrc.");
         return true;
     }
 
-    private static string CreateBashBlock(string executable)
+    // Written for bash and zsh alike; it starts the shell it was called from.
+    private static string CreateUnixBlock(string executable)
     {
         var quoted = "'" + executable.Replace("'", "'\\''", StringComparison.Ordinal) + "'";
         return $$"""
-            {{StartMarker}}
+            {{UnixStartMarker}}
             export PATH="$HOME/.local/bin:$PATH"
             unalias hitch unhitch 2>/dev/null
             hitch() {
@@ -154,10 +154,12 @@ public sealed class ShellIntegrationInstaller
                 local sync_file
                 sync_file=$(mktemp "${TMPDIR:-/tmp}/hitch-cwd.XXXXXX") || return 1
                 local had_sync_file=0 old_sync_file=${HITCH_CWD_SYNC_FILE-}
-                [[ ${HITCH_CWD_SYNC_FILE+x} ]] && had_sync_file=1
+                [[ -n ${HITCH_CWD_SYNC_FILE+x} ]] && had_sync_file=1
                 export HITCH_CWD_SYNC_FILE="$sync_file"
-                if (($# == 0)); then {{quoted}} on --shell "$(command -v bash)"
-                else {{quoted}} "$@" --shell "$(command -v bash)"; fi
+                local shell_path=${BASH-}
+                [[ -n ${ZSH_VERSION-} ]] && shell_path=$(command -v zsh)
+                if (($# == 0)); then {{quoted}} on --shell "$shell_path"
+                else {{quoted}} "$@" --shell "$shell_path"; fi
                 local result=$?
                 if ((had_sync_file)); then export HITCH_CWD_SYNC_FILE="$old_sync_file"; else unset HITCH_CWD_SYNC_FILE; fi
                 if [[ -s "$sync_file" ]]; then cd -- "$(cat -- "$sync_file")"; fi
@@ -165,7 +167,7 @@ public sealed class ShellIntegrationInstaller
                 return "$result"
             }
             unhitch() { hitch off; }
-            {{EndMarker}}
+            {{UnixEndMarker}}
             """;
     }
 
@@ -174,7 +176,7 @@ public sealed class ShellIntegrationInstaller
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         var oldText = File.Exists(path) ? File.ReadAllText(path) : string.Empty;
         var block = CreatePowerShellBlock(executable);
-        WriteIfChanged(path, ReplaceMarkedBlock(oldText, block));
+        WriteIfChanged(path, ReplaceMarkedBlock(oldText, block, StartMarker, EndMarker));
     }
 
     private static string CreatePowerShellBlock(string executable)
@@ -311,17 +313,27 @@ public sealed class ShellIntegrationInstaller
         await File.WriteAllTextAsync(path, content, cancellationToken);
     }
 
-    private static string ReplaceMarkedBlock(string content, string block)
+    private static string ReplaceMarkedBlock(string content, string block, string startMarker, string endMarker)
     {
-        var start = content.IndexOf(StartMarker, StringComparison.Ordinal);
+        var start = content.IndexOf(startMarker, StringComparison.Ordinal);
         if (start >= 0)
         {
-            var end = content.IndexOf(EndMarker, start, StringComparison.Ordinal);
+            var end = content.IndexOf(endMarker, start, StringComparison.Ordinal);
             if (end >= 0)
-                return content[..start] + block + content[(end + EndMarker.Length)..];
+                return content[..start] + block + content[(end + endMarker.Length)..];
         }
-        return content.TrimEnd() + (content.Length == 0 ? string.Empty : Environment.NewLine + Environment.NewLine)
+        return content.TrimEnd() + (content.Trim().Length == 0 ? string.Empty : Environment.NewLine + Environment.NewLine)
                + block + Environment.NewLine;
+    }
+
+    // An earlier build of this tool used the original markers; only a block that points at our app is ours to drop.
+    private static string RemoveOwnOldBlock(string content)
+    {
+        var start = content.IndexOf(StartMarker, StringComparison.Ordinal);
+        var end = start < 0 ? -1 : content.IndexOf(EndMarker, start, StringComparison.Ordinal);
+        if (end < 0 || !content.AsSpan(start, end - start).Contains(OwnOldBlockSignature, StringComparison.Ordinal))
+            return content;
+        return (content[..start].TrimEnd() + content[(end + EndMarker.Length)..]);
     }
 
     private static string ResolveExecutable()
@@ -329,7 +341,7 @@ public sealed class ShellIntegrationInstaller
         var path = Environment.ProcessPath;
         if (path is not null && Path.GetFileNameWithoutExtension(path).Equals("hitch", StringComparison.OrdinalIgnoreCase))
             return path;
-        var appHost = Path.Combine(AppContext.BaseDirectory, OperatingSystem.IsLinux() ? "hitch" : "hitch.exe");
+        var appHost = Path.Combine(AppContext.BaseDirectory, OperatingSystem.IsWindows() ? "hitch.exe" : "hitch");
         if (File.Exists(appHost))
             return appHost;
         throw new InvalidOperationException($"Could not locate the self-contained hitch.exe under '{AppContext.BaseDirectory}'.");

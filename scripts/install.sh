@@ -1,24 +1,33 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-if [[ "$(uname -s)" != Linux || "$(uname -m)" != x86_64 ]]; then
-    echo "Hitch currently supports Linux x86_64." >&2
-    exit 1
-fi
+case "$(uname -s)-$(uname -m)" in
+    Linux-x86_64) rid=linux-x64 ;;
+    Linux-aarch64 | Linux-arm64) rid=linux-arm64 ;;
+    Darwin-arm64) rid=osx-arm64 ;;
+    Darwin-x86_64) rid=osx-x64 ;;
+    *) echo "Hitch supports Linux x64/arm64 and macOS arm64/x64 (found $(uname -s) $(uname -m))." >&2; exit 1 ;;
+esac
 command -v curl >/dev/null || { echo "Install curl first." >&2; exit 1; }
-command -v sha256sum >/dev/null || { echo "Install coreutils (sha256sum) first." >&2; exit 1; }
+if command -v sha256sum >/dev/null; then
+    verify() { sha256sum -c "$1"; }
+elif command -v shasum >/dev/null; then
+    verify() { shasum -a 256 -c "$1"; }
+else
+    echo "Install sha256sum (coreutils) or shasum first." >&2; exit 1
+fi
 
-version_url="https://github.com/kbohara315/hitch-cli-win/releases/latest/download/hitch-linux-x64.tar.gz"
-checksum_url="${version_url}.sha256"
+archive="hitch-${rid}.tar.gz"
+base_url="https://github.com/kbohara315/hitch-cli-win/releases/latest/download"
 temporary_directory="$(mktemp -d)"
 trap 'rm -rf "$temporary_directory"' EXIT
-curl -fsSL "$version_url" -o "$temporary_directory/hitch-linux-x64.tar.gz"
-curl -fsSL "$checksum_url" -o "$temporary_directory/hitch-linux-x64.tar.gz.sha256"
-(cd "$temporary_directory" && sha256sum -c hitch-linux-x64.tar.gz.sha256)
-tar -xzf "$temporary_directory/hitch-linux-x64.tar.gz" -C "$temporary_directory"
+curl -fsSL "$base_url/$archive" -o "$temporary_directory/$archive"
+curl -fsSL "$base_url/$archive.sha256" -o "$temporary_directory/$archive.sha256"
+(cd "$temporary_directory" && verify "$archive.sha256")
+tar -xzf "$temporary_directory/$archive" -C "$temporary_directory"
 install_root="${HOME}/.local/lib/hitch"
 mkdir -p "$install_root"
+rm -f "$install_root/hitch-pty" # helper from older releases
 install -m 0755 "$temporary_directory/hitch" "$install_root/hitch"
-install -m 0755 "$temporary_directory/hitch-pty" "$install_root/hitch-pty"
 "$install_root/hitch" setup --yes
-echo "Hitch installed. Ensure ~/.local/bin is on PATH, then restart Bash."
+echo "Hitch installed. Ensure ~/.local/bin is on PATH, then restart your shell."

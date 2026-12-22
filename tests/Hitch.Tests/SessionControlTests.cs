@@ -1,0 +1,228 @@
+using System.Text;
+using Hitch.Protocol;
+using Hitch.Sessions;
+using Hitch.Terminals;
+using Xunit;
+
+namespace Hitch.Tests;
+
+// These tests rely on the real ActivityMonitor and Transcript behaving as their contract says:
+// idle after an OSC 7 marker, running after InputSent with CR (or while foreground() reports a Command),
+// Tail/CommandTail returning rendered non-empty lines joined by Environment.NewLine.
+public sealed class SessionControlTests
+{
+    // Must exist: the monitor ignores markers for missing directories.
+    private static readonly string Cwd = Path.GetTempPath().TrimEnd(Path.DirectorySeparatorChar);
+
+    private sealed class Rig
+    {
+        public Transcript Transcript = new(16 * 1024 * 1024);
+        public ActivityMonitor Activity;
+        public SessionControl Control;
+        public List<byte[]> Written = [];
+        public int Stops;
+        public Foreground Foreground = new(null, null, true);
+
+        public Rig()
+        {
+            Activity = new ActivityMonitor("/start", () => Foreground, Transcript);
+            Control = new SessionControl("s1", Activity, Transcript, bytes => { lock (Written) Written.Add(bytes); }, () => Interlocked.Increment(ref Stops));
+            Prompt(Cwd);
+        }
+
+        public void Prompt(string cwd) => Activity.OutputReceived(Encoding.UTF8.GetBytes($"\u001b]7;file://localhost/{Uri.EscapeDataString(cwd)}\u0007"));
+        public void Print(string text) { var bytes = Encoding.UTF8.GetBytes(text); Activity.OutputReceived(bytes); Transcript.Append(bytes); }
+        public PipeResponse Send(params string[] keys) => Control.Handle(new PipeRequest("send-keys", keys)).Response;
+        public PipeResponse Ask(string action, int? tail = null) => Control.Handle(new PipeRequest(action, Tail: tail)).Response;
+    }
+
+    [Fact]
+    public void StatusReportsIdleAndRunning()
+    {
+        var rig = new Rig();
+        var idle = rig.Ask("status");
+        Assert.True(idle.Ok);
+        Assert.Equal("s1", idle.SessionId);
+        Assert.Equal(Cwd, idle.WorkingDirectory);
+        Assert.False(idle.CommandRunning);
+
+        rig.Foreground = new Foreground("node server.js", null, true);
+        var running = rig.Ask("status");
+        Assert.True(running.CommandRunning);
+        Assert.Equal("node server.js", running.Message);
+    }
+
+    [Fact]
+    public void ActionNamesAreCaseInsensitive() => Assert.True(new Rig().Ask("STATUS").Ok);
+
+    [Fact]
+    public void CaptureReturnsTheRequestedTail()
+    {
+        var rig = new Rig();
+        rig.Print("one\r\ntwo\r\nthree\r\n");
+
+        var capture = rig.Ask("capture", tail: 2);
+
+        Assert.True(capture.Ok);
+        Assert.Equal($"two{Environment.NewLine}three", capture.Output);
+        Assert.Equal(Cwd, capture.WorkingDirectory);
+    }
+
+    [Fact]
+    public void ContextFormatsIdleAndRunningSessions()
+    {
+        var rig = new Rig();
+        rig.Print("old line\r\n");
+        var nl = Environment.NewLine;
+
+        var idle = rig.Ask("context");
+        Assert.Equal($"session: s1{nl}cwd: {Cwd}{nl}command: idle{nl}--- recent output ---{nl}old line", idle.Output);
+
+        rig.Foreground = new Foreground("npm test", null, true);
+        var running = rig.Ask("context");
+        Assert.StartsWith($"session: s1{nl}cwd: {Cwd}{nl}command: running: npm test", running.Output);
+        Assert.Contains("--- recent output ---", running.Output);
+        Assert.True(running.CommandRunning);
+    }
+
+    [Fact]
+    public void SendKeysEncodesWritesAndMarksTheShellBusy()
+    {
+        var rig = new Rig();
+
+        var sent = rig.Send("echo hi", "Enter");
+
+        Assert.True(sent.Ok);
+        Assert.Equal("Input sent.", sent.Message);
+        Assert.Equal("echo hi\r", Encoding.UTF8.GetString(Assert.Single(rig.Written)));
+        Assert.True(rig.Ask("status").CommandRunning); // running until the next prompt marker
+        rig.Prompt(Cwd);
+        Assert.False(rig.Ask("status").CommandRunning);
+    }
+
+    [Fact]
+    public void OrdinaryInputIsRefusedWhileACommandRuns()
+    {
+        var rig = new Rig();
+        rig.Send("sleep 9", "Enter");
+        rig.Written.Clear();
+
+        var refused = rig.Send("typing");
+
+        Assert.False(refused.Ok);
+        Assert.Contains("--force", refused.Message);
+        Assert.True(refused.CommandRunning);
+        Assert.Empty(rig.Written);
+    }
+
+    [Fact]
+    public void InterruptsControlKeysAndForceStillGoThroughWhileBusy()
+    {
+        var rig = new Rig();
+        rig.Send("sleep 9", "Enter");
+        rig.Written.Clear();
+
+        Assert.True(rig.Send("C-c").Ok);
+        Assert.True(rig.Send("C-d").Ok);
+        Assert.True(rig.Send("C-c", "ls").Ok); // starts with an interrupt
+        Assert.True(rig.Control.Handle(new PipeRequest("send-keys", ["y", "Enter"], Force: true)).Response.Ok);
+        Assert.Equal(4, rig.Written.Count);
+        Assert.Equal(new byte[] { 3 }, rig.Written[0]);
+    }
+
+    [Fact]
+    public void StopRepliesFirstAndRunsTheStopCallbackOnlyAfterSending()
+    {
+        var rig = new Rig();
+
+        var reply = rig.Control.Handle(new PipeRequest("stop"));
+
+        Assert.True(reply.Response.Ok);
+        Assert.Equal("Stopping shared session.", reply.Response.Message);
+        Assert.Equal(0, rig.Stops);
+        reply.AfterSent!();
+        Assert.Equal(1, rig.Stops);
+    }
+
+    [Fact]
+    public void BadRequestsGetErrorResponsesInsteadOfCrashing()
+    {
+        var rig = new Rig();
+
+        Assert.False(rig.Control.Handle(new PipeRequest(null!)).Response.Ok);
+        Assert.Contains("Unknown session action 'fly'", rig.Ask("fly").Message);
+        Assert.False(rig.Control.Handle(new PipeRequest("send-keys")).Response.Ok);
+        Assert.False(rig.Control.Handle(new PipeRequest("send-keys", [])).Response.Ok);
+        Assert.False(rig.Control.Handle(new PipeRequest("send-keys", ["a", null!])).Response.Ok);
+        Assert.Empty(rig.Written);
+    }
+
+    [Fact]
+    public void ConcurrentSendersCannotBothPassTheIdleGuard()
+    {
+        var rig = new Rig();
+        using var start = new Barrier(16);
+
+        var results = Enumerable.Range(0, 16).Select(i => Task.Run(() =>
+        {
+            start.SignalAndWait();
+            return rig.Send("cmd" + i, "Enter");
+        })).ToArray();
+        Task.WaitAll(results);
+
+        Assert.Equal(1, results.Count(task => task.Result.Ok));
+        Assert.Single(rig.Written);
+    }
+
+    [Fact]
+    public void ConcurrentSendersNeverInterleaveTheirBytes()
+    {
+        var rig = new Rig();
+        rig.Foreground = new Foreground("repl", null, true); // busy: only forced sends pass
+        var writing = 0;
+        var overlapped = false;
+        var control = new SessionControl("s1", rig.Activity, rig.Transcript, _ =>
+        {
+            if (Interlocked.Increment(ref writing) > 1) overlapped = true;
+            Thread.Sleep(2);
+            Interlocked.Decrement(ref writing);
+        }, () => { });
+
+        Task.WaitAll(Enumerable.Range(0, 8).Select(i => Task.Run(() =>
+            control.Handle(new PipeRequest("send-keys", ["x"], Force: true)))).ToArray());
+
+        Assert.False(overlapped);
+    }
+
+    [Fact]
+    public void AnOversizedCaptureIsTrimmedFromTheFrontToFitOneFrame()
+    {
+        var rig = new Rig();
+        for (var i = 1; i <= 1000; i++)
+            rig.Print($"L{i:0000}:" + string.Concat(Enumerable.Repeat("\"é", 700)) + "\r\n"); // ~2.8 KB of JSON per line
+
+        var capture = rig.Ask("capture", tail: 1000);
+
+        Assert.True(capture.Ok);
+        Assert.True(FramedJson.PayloadSize(capture) <= FramedJson.MaxMessageBytes);
+        var lines = capture.Output!.Split(Environment.NewLine);
+        Assert.StartsWith("L1000:", lines[^1]); // the newest line is kept
+        Assert.StartsWith("L", lines[0]);       // the cut falls on a line boundary
+        Assert.Equal(1406, lines[0].Length);    // ...and the first kept line is whole
+        Assert.True(lines.Length > 200);        // not trimmed far more than needed
+    }
+
+    [Fact]
+    public void AnOversizedContextKeepsItsHeader()
+    {
+        var rig = new Rig();
+        for (var i = 1; i <= 1000; i++)
+            rig.Print($"L{i:0000}:" + new string('"', 1000) + "\r\n");
+
+        var context = rig.Ask("context", tail: 1000);
+
+        Assert.True(FramedJson.PayloadSize(context) <= FramedJson.MaxMessageBytes);
+        Assert.StartsWith("session: s1", context.Output);
+        Assert.Contains("L1000:", context.Output);
+    }
+}

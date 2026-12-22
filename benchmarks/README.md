@@ -1,5 +1,18 @@
 # Hitch performance benchmarks
 
+## Linux and macOS: `run.py`
+
+Compares one or more published executables with only the Python 3 standard library:
+
+```sh
+python3 benchmarks/run.py artifacts/old/hitch artifacts/new/hitch
+python3 benchmarks/run.py --rounds 5 --idle 10 --no-throughput a/hitch b/hitch
+```
+
+Each run uses a throwaway `HOME` and `XDG_RUNTIME_DIR` under `/tmp`, so your own sessions are never touched, and stops only the processes it started. Executables are measured round-robin (interleaved) and the table shows medians of: file size, `--version` time (30 runs), session start, idle memory and CPU, keystroke echo latency, `context` time, output throughput, and bytes left on disk. It works with any layout in which `hitch on --shell /bin/bash` starts a session, including builds that still ship a `hitch-pty` sidecar. Memory is PSS on Linux and RSS on macOS, so compare macOS only with macOS. `DOTNET_*` environment variables are forwarded to the session, to compare runtime knobs. Timings are diagnostic: run on a quiet, plugged-in machine and do not use them as CI thresholds.
+
+## Windows: `run.ps1`
+
 Run the end-to-end benchmark from PowerShell 5.1 in a quiet Windows session. It launches Hitch itself, controls managed shells through the same CLI and named-pipe path used by callers, and stores machine-specific results under `%LOCALAPPDATA%\Hitch\benchmarks` (not in the repository).
 
 ```powershell

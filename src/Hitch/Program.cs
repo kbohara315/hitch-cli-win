@@ -6,7 +6,8 @@ namespace Hitch;
 
 internal static class Program
 {
-    private static readonly SessionStore Store = new();
+    private static SessionStore? s_store;
+    private static SessionStore Store => s_store ??= new();
 
     public static async Task<int> Main(string[] args)
     {
@@ -41,9 +42,6 @@ internal static class Program
             Console.Write(GetAgentInstructions());
             return 0;
         }
-
-        if (!OperatingSystem.IsWindows() && !OperatingSystem.IsLinux())
-            throw new PlatformNotSupportedException("Hitch currently supports Windows x64 and Linux x64 only.");
 
         return invocation.Kind switch
         {
@@ -94,17 +92,14 @@ internal static class Program
         return new Invocation(kind, command, arguments, shellPath);
     }
 
-    private static async Task<int> StartAsync(string? shellPath)
+    private static Task<int> StartAsync(string? shellPath)
     {
         if (Environment.GetEnvironmentVariable("HITCH_SESSION") is { Length: > 0 } currentSession)
         {
             Console.WriteLine($"This managed shell is already shared as session {currentSession}.");
-            return 0;
+            return Task.FromResult(0);
         }
-        var shell = ManagedShell.Resolve(shellPath);
-        var store = Store;
-        var session = new SessionHost(store);
-        return await session.RunAsync(shell.Executable, shell.Arguments);
+        return Task.FromResult(new SessionHost(Store).Run(shellPath));
     }
 
     private static async Task<int> StopCurrentAsync()
@@ -115,7 +110,7 @@ internal static class Program
             Console.WriteLine("This process is not inside a Hitch managed shell.");
             return 1;
         }
-        var response = await PipeClient.SendAsync(pipe, new PipeRequest("stop"));
+        var response = await ControlChannel.SendAsync(pipe, new PipeRequest("stop"));
         if (!response.Ok)
         {
             Console.Error.WriteLine(response.Message ?? "Session stop failed.");
@@ -149,8 +144,7 @@ internal static class Program
         var id = args.FirstOrDefault(argument => !argument.StartsWith('-'));
         if (id is null && Environment.GetEnvironmentVariable("HITCH_PIPE") is { Length: > 0 } currentPipe)
         {
-            var currentId = Environment.GetEnvironmentVariable("HITCH_SESSION") ?? "current";
-            return await PrintResponseAsync(await PipeClient.SendAsync(currentPipe, new PipeRequest("status")), currentId);
+            return PrintResponse(await ControlChannel.SendAsync(currentPipe, new PipeRequest("status")), status: true);
         }
         var record = ResolveSession(id);
         if (record is null)
@@ -158,7 +152,7 @@ internal static class Program
             PrintSessions();
             return 1;
         }
-        return await PrintResponseAsync(await PipeClient.SendAsync(record.PipeName, new PipeRequest("status")), record.Id);
+        return PrintResponse(await ControlChannel.SendAsync(record.PipeName, new PipeRequest("status")), status: true);
     }
 
     private static async Task<int> ContextAsync(string[] args)
@@ -172,26 +166,27 @@ internal static class Program
                 Console.WriteLine("No shared sessions are running.");
                 return 0;
             }
-            foreach (var session in sessions)
+            var tail = new PipeRequest("context", Tail: ClampTail(tailValue, 20));
+            var replies = await Task.WhenAll(sessions.Select(async session =>
             {
-                try
-                {
-                    var response = await PipeClient.SendAsync(session.PipeName, new PipeRequest("context", Tail: ClampTail(tailValue, 20)));
-                    if (response.Output is not null)
-                        Console.WriteLine(response.Output);
-                    Console.WriteLine();
-                }
+                try { return (await ControlChannel.SendAsync(session.PipeName, tail)).Output; }
                 catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or TimeoutException)
                 {
                     Console.Error.WriteLine($"hitch: skipping session {session.Id}: {exception.Message}");
+                    return null;
                 }
+            }));
+            foreach (var output in replies.Where(output => output is not null))
+            {
+                Console.WriteLine(output);
+                Console.WriteLine();
             }
             return 0;
         }
         var record = ResolveSession(id);
         if (record is null)
             return 1;
-        return await PrintResponseAsync(await PipeClient.SendAsync(record.PipeName, new PipeRequest("context", Tail: ClampTail(tailValue, 80))), record.Id);
+        return PrintResponse(await ControlChannel.SendAsync(record.PipeName, new PipeRequest("context", Tail: ClampTail(tailValue, 80))));
     }
 
     private static async Task<int> CaptureAsync(string[] args)
@@ -200,7 +195,7 @@ internal static class Program
         var record = ResolveSession(target);
         if (record is null)
             return 1;
-        var response = await PipeClient.SendAsync(record.PipeName, new PipeRequest("capture", Tail: ClampTail(tailValue, 80)));
+        var response = await ControlChannel.SendAsync(record.PipeName, new PipeRequest("capture", Tail: ClampTail(tailValue, 80)));
         if (response.Output is not null)
             Console.WriteLine(response.Output);
         if (!response.Ok)
@@ -219,12 +214,12 @@ internal static class Program
         var record = ResolveSession(parsed.Target);
         if (record is null)
             return 1;
-        var response = await PipeClient.SendAsync(record.PipeName, new PipeRequest("send-keys", parsed.Keys, parsed.Force));
+        var response = await ControlChannel.SendAsync(record.PipeName, new PipeRequest("send-keys", parsed.Keys, parsed.Force));
         if (response.Message is not null)
             Console.WriteLine(response.Message);
         if (response.Ok)
         {
-            var tail = await PipeClient.SendAsync(record.PipeName, new PipeRequest("capture", Tail: parsed.Tail));
+            var tail = await ControlChannel.SendAsync(record.PipeName, new PipeRequest("capture", Tail: parsed.Tail));
             if (!string.IsNullOrWhiteSpace(tail.Output))
                 Console.WriteLine(tail.Output);
         }
@@ -292,7 +287,7 @@ internal static class Program
         var record = ResolveSession(id);
         if (record is null)
             return 1;
-        return await PrintResponseAsync(await PipeClient.SendAsync(record.PipeName, new PipeRequest("stop")), record.Id);
+        return PrintResponse(await ControlChannel.SendAsync(record.PipeName, new PipeRequest("stop")));
     }
 
     private static async Task<int> SetupAsync(string[] args)
@@ -345,20 +340,20 @@ internal static class Program
             Console.WriteLine($"{session.Id,-34} {Path.GetFileName(session.Shell),-14} {session.WorkingDirectory}");
     }
 
-    private static async Task<int> PrintResponseAsync(PipeResponse response, string? id = null)
+    private static int PrintResponse(PipeResponse response, bool status = false)
     {
         if (!response.Ok)
         {
             Console.Error.WriteLine(response.Message ?? "Session command failed.");
             return 1;
         }
-        if (!string.IsNullOrWhiteSpace(response.Output))
+        if (status)
+            Console.WriteLine($"session: {response.SessionId}{Environment.NewLine}cwd: {response.WorkingDirectory}{Environment.NewLine}command running: {response.CommandRunning}"
+                              + (response.CommandRunning && response.Message is { Length: > 0 } ? $"{Environment.NewLine}command: {response.Message}" : ""));
+        else if (!string.IsNullOrWhiteSpace(response.Output))
             Console.WriteLine(response.Output);
         else if (!string.IsNullOrWhiteSpace(response.Message))
             Console.WriteLine(response.Message);
-        else if (id is not null)
-            Console.WriteLine($"session: {id}{Environment.NewLine}cwd: {response.WorkingDirectory}{Environment.NewLine}command running: {response.CommandRunning}");
-        await Task.CompletedTask;
         return 0;
     }
 
@@ -378,7 +373,7 @@ internal static class Program
 
     private static void PrintHelp()
     {
-        Console.WriteLine("Hitch — share managed shell sessions with coding agents on Windows and Linux.");
+        Console.WriteLine("Hitch — share managed shell sessions with coding agents on Windows, Linux and macOS.");
         Console.WriteLine();
         Console.WriteLine("Usage: hitch [COMMAND]");
         Console.WriteLine("  hitch [on] [--shell PATH]       Start and attach a managed shell");
@@ -388,7 +383,7 @@ internal static class Program
         Console.WriteLine("  hitch capture -t SESSION-ID     Print recent transcript output");
         Console.WriteLine("  hitch send-keys -t ID [--force] [--tail N] KEYS  Send text or keys to a managed shell");
         Console.WriteLine("  hitch kill SESSION-ID           End a managed shell session");
-        Console.WriteLine("  hitch setup [--yes]             Install shell integration (PowerShell/CMD on Windows, Bash on Linux)");
+        Console.WriteLine("  hitch setup [--yes]             Install shell integration (PowerShell/CMD on Windows, Bash/Zsh on Linux and macOS)");
         Console.WriteLine("  hitch --skill                   Print built-in agent instructions");
     }
 
