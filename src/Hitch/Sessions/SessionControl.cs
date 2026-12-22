@@ -97,7 +97,7 @@ internal sealed class SessionControl(string sessionId, ActivityMonitor activity,
             }
             position = transcript.Position;
             activity.InputSent(encoded);
-            if (encoded.Any(b => b is (byte)'\r' or (byte)'\n' or 3 or 21))
+            if (encoded.Any(b => b is (byte)'\r' or (byte)'\n' or 3 or 15 or 21))
             {
                 _userInput.Clear();
                 _pendingUntilPrompt = null;
@@ -118,16 +118,12 @@ internal sealed class SessionControl(string sessionId, ActivityMonitor activity,
             var wasPending = _userInput.Pending;
             var submitted = _userInput.Process(bytes, mode == InputTrackingMode.Skip);
             if (submitted)
-            {
-                _pendingUntilPrompt = null;
                 activity.InputSent("\r"u8);
-            }
-            else if (!_userInput.Pending)
-                _pendingUntilPrompt = null;
-            else if (mode == InputTrackingMode.Track && _userInput.Pending)
-                _pendingUntilPrompt = null;
-            else if (mode == InputTrackingMode.TrackUntilPrompt && !wasPending && _userInput.Pending)
+            if (mode == InputTrackingMode.TrackUntilPrompt && bytes.Length == 1
+                && !wasPending && _userInput.Pending && !submitted)
                 _pendingUntilPrompt = promptCount;
+            else
+                _pendingUntilPrompt = null;
             write();
         }
     }

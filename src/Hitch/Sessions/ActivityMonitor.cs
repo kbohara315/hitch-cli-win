@@ -25,7 +25,7 @@ internal sealed class ActivityMonitor(string workingDirectory, Func<Foreground> 
     /// <summary>Call before forwarding input to the shell, from the keyboard or an agent.</summary>
     public void InputSent(ReadOnlySpan<byte> bytes)
     {
-        if (bytes.IndexOfAny((byte)'\r', (byte)'\n') < 0) return;
+        if (bytes.IndexOfAny((byte)'\r', (byte)'\n', 15) < 0) return;
         var wasRunning = Snapshot().CommandRunning;
         lock (_gate)
         {

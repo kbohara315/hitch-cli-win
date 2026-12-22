@@ -207,6 +207,17 @@ public sealed class ActivityMonitorTests : IDisposable
     }
 
     [Fact]
+    public void CtrlOIsACommandSubmission()
+    {
+        var m = Monitor();
+        m.OutputReceived(Marker(_dir));
+
+        m.InputSent([15]);
+
+        Assert.True(m.Snapshot().CommandRunning);
+    }
+
+    [Fact]
     public void InputToAProgramInTheForegroundDoesNotRemark()
     {
         var m = Monitor();

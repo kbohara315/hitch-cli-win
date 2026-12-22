@@ -178,6 +178,11 @@ public sealed class SessionControlTests
         var third = new Rig();
         third.Type("rm ");
         Assert.True(third.Control.Handle(new PipeRequest("send-keys", ["y"], Force: true)).Response.Ok);
+
+        var fourth = new Rig();
+        fourth.Type("rm ");
+        Assert.True(fourth.Control.Handle(new PipeRequest("send-keys", ["C-o"], Force: true)).Response.Ok);
+        Assert.True(fourth.Send("C-c").Ok);
     }
 
     [Fact]
@@ -203,21 +208,33 @@ public sealed class SessionControlTests
     }
 
     [Fact]
-    public void TrackUntilPromptProtectsContinuationButExpiresAtTheNextPrompt()
+    public void TrackUntilPromptDoesNotExpireMultiByteTypeahead()
     {
         var rig = new Rig();
         rig.Prompt(Cwd);
-        rig.Type("continuation", InputTrackingMode.TrackUntilPrompt);
+        rig.Type("qecho USER", InputTrackingMode.TrackUntilPrompt);
         Assert.False(rig.Send("echo agent").Ok);
 
         rig.Prompt(Cwd);
-        Assert.True(rig.Send("echo agent").Ok);
+        Assert.False(rig.Send("echo agent").Ok);
 
         var permanent = new Rig();
         permanent.Prompt(Cwd);
         permanent.Type("typed", InputTrackingMode.Track);
         permanent.Prompt(Cwd);
         Assert.False(permanent.Send("echo agent").Ok);
+    }
+
+    [Fact]
+    public void TrackUntilPromptLaterKeystrokeMakesContinuationPermanent()
+    {
+        var rig = new Rig();
+        rig.Prompt(Cwd);
+        rig.Type("q", InputTrackingMode.TrackUntilPrompt);
+        rig.Type("echo USER", InputTrackingMode.TrackUntilPrompt);
+        rig.Prompt(Cwd);
+
+        Assert.False(rig.Send("echo agent").Ok);
     }
 
     [Fact]
