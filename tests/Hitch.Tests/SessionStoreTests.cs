@@ -1,4 +1,6 @@
 using System.Diagnostics;
+using System.Net.Sockets;
+using Hitch.Protocol;
 using Hitch.Sessions;
 using Xunit;
 
@@ -16,16 +18,91 @@ public sealed class SessionStoreTests : IDisposable
 
     private static DateTimeOffset OwnStart => new(Process.GetCurrentProcess().StartTime.ToUniversalTime());
 
+    private static Socket? ListenOnUnix(string address)
+    {
+        if (OperatingSystem.IsWindows()) return null;
+        var socket = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
+        socket.Bind(new UnixDomainSocketEndPoint(address));
+        socket.Listen(16);
+        return socket;
+    }
+
     [Fact]
     public void SavedSessionIsListedAndFoundExactly()
     {
-        var record = new SessionRecord("10", Environment.ProcessId, "bash", _root, "address", OwnStart);
-        Store.Save(record);
-        Assert.Equal([record], Store.ListLive());
-        Assert.Equal(record, Store.Find("10"));
-        Assert.Null(Store.Find("1"));
-        Assert.Contains("\"ProcessId\"", File.ReadAllText(Store.RecordPath("10")), StringComparison.Ordinal);
-        Assert.Empty(Directory.GetFiles(Store.SessionDirectory("10"), "*.tmp"));
+        var store = Store;
+        var address = ControlChannel.AddressFor("10", store.SessionDirectory("10"));
+        var record = new SessionRecord("10", Environment.ProcessId, "bash", _root, address, OwnStart);
+        store.Save(record);
+        using var listener = ListenOnUnix(address);
+        Assert.Equal([record], store.ListLive());
+        Assert.Equal(record, store.Find("10"));
+        Assert.Null(store.Find("1"));
+        Assert.Contains("\"ProcessId\"", File.ReadAllText(store.RecordPath("10")), StringComparison.Ordinal);
+        Assert.Empty(Directory.GetFiles(store.SessionDirectory("10"), "*.tmp"));
+    }
+
+    [Fact]
+    public void UnfindablePidWithListeningSocketStaysListedAndSurvivesAllocateId()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        var store = Store;
+        var address = ControlChannel.AddressFor("1", store.SessionDirectory("1"));
+        var record = new SessionRecord("1", int.MaxValue, "bash", _root, address, OwnStart);
+        store.Save(record);
+        using var listener = ListenOnUnix(address);
+
+        Assert.Equal([record], store.ListLive());
+        Assert.Equal(record, store.Find("1"));
+        Assert.Equal("2", store.AllocateId()); // the live session keeps its id
+        Assert.Equal([record], store.ListLive());
+        Assert.Equal(record, store.Find("1"));
+    }
+
+    [Fact]
+    public void DeadSessionIsNotListedButPrunedOnlyByAllocateId()
+    {
+        var store = Store;
+        var address = ControlChannel.AddressFor("1", store.SessionDirectory("1"));
+        store.Save(new SessionRecord("1", int.MaxValue, "bash", _root, address, OwnStart));
+        if (!OperatingSystem.IsWindows())
+            ListenOnUnix(address)!.Dispose(); // killed host: stale socket file, connect refused
+
+        Assert.Empty(store.ListLive());
+        Assert.True(Directory.Exists(store.SessionDirectory("1")));
+        Assert.Empty(store.ListLive());
+        Assert.True(Directory.Exists(store.SessionDirectory("1")));
+
+        Assert.Equal("1", store.AllocateId()); // prunes the dead session and reuses its id
+        Assert.Equal(0, new FileInfo(store.RecordPath("1")).Length); // fresh claim, not the old record
+    }
+
+    [Fact]
+    public async Task ProbeToleratedByServingHostAndHostStaysLive()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        var store = Store;
+        var address = ControlChannel.AddressFor("1", store.SessionDirectory("1"));
+        var record = new SessionRecord("1", int.MaxValue, "bash", _root, address, OwnStart);
+        using var cancellation = new CancellationTokenSource();
+        var listening = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var serving = ControlChannel.ServeAsync(address,
+            _ => new ControlReply(new PipeResponse(true, SessionId: "1")),
+            () => { store.Save(record); listening.TrySetResult(); }, cancellation.Token);
+        try
+        {
+            await listening.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.Equal([record], store.ListLive()); // connect-then-close probe
+            Assert.Equal([record], store.ListLive());
+            var response = await ControlChannel.SendAsync(address, new PipeRequest("status")).WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.True(response.Ok);
+            Assert.Equal([record], store.ListLive());
+        }
+        finally
+        {
+            cancellation.Cancel();
+            await serving.WaitAsync(TimeSpan.FromSeconds(5));
+        }
     }
 
     [Fact]
@@ -55,17 +132,23 @@ public sealed class SessionStoreTests : IDisposable
 
         File.SetLastWriteTimeUtc(store.RecordPath(id), DateTime.UtcNow.AddMinutes(-1));
         Assert.Empty(store.ListLive());
-        Assert.False(Directory.Exists(store.SessionDirectory(id)));
+        Assert.True(Directory.Exists(store.SessionDirectory(id)));
+        Assert.Equal("1", store.AllocateId()); // expired claim pruned and id reused
+        Assert.Equal(0, new FileInfo(store.RecordPath("1")).Length);
     }
 
     [Fact]
-    public void DirectoryWithoutRecordIsPrunedAfterTheGracePeriod()
+    public void DirectoryWithoutRecordIsPrunedOnlyByAllocateIdAfterTheGracePeriod()
     {
         var store = Store;
         Directory.CreateDirectory(store.SessionDirectory("old"));
         Directory.CreateDirectory(store.SessionDirectory("recent"));
         Directory.SetLastWriteTimeUtc(store.SessionDirectory("old"), DateTime.UtcNow.AddMinutes(-1));
         Assert.Empty(store.ListLive());
+        Assert.True(Directory.Exists(store.SessionDirectory("old")));
+        Assert.True(Directory.Exists(store.SessionDirectory("recent")));
+
+        Assert.Equal("1", store.AllocateId());
         Assert.False(Directory.Exists(store.SessionDirectory("old")));
         Assert.True(Directory.Exists(store.SessionDirectory("recent")));
     }
@@ -74,9 +157,13 @@ public sealed class SessionStoreTests : IDisposable
     public void RecordOfAnotherProcessIncarnationIsStale()
     {
         var store = Store;
-        store.Save(new SessionRecord("1", Environment.ProcessId, "bash", _root, "address", OwnStart.AddMinutes(-1)));
+        var address = ControlChannel.AddressFor("1", store.SessionDirectory("1"));
+        store.Save(new SessionRecord("1", Environment.ProcessId, "bash", _root, address, OwnStart.AddMinutes(-1)));
         Assert.Empty(store.ListLive());
-        Assert.False(Directory.Exists(store.SessionDirectory("1")));
+        Assert.True(Directory.Exists(store.SessionDirectory("1")));
+
+        Assert.Equal("1", store.AllocateId());
+        Assert.Equal(0, new FileInfo(store.RecordPath("1")).Length);
     }
 
     [Fact]
