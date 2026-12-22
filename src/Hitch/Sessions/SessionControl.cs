@@ -94,7 +94,7 @@ internal sealed class SessionControl(string sessionId, ActivityMonitor activity,
             }
             position = transcript.Position;
             activity.InputSent(encoded);
-            if (encoded.Any(b => b is (byte)'\r' or (byte)'\n' or 3 or 15 or 21))
+            if (encoded.Any(b => b is (byte)'\r' or (byte)'\n' or 3 or 21))
             {
                 _userInput.Clear();
             }

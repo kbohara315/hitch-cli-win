@@ -161,6 +161,27 @@ public sealed class UserInputTrackerTests
     }
 
     [Fact]
+    public void EveryCtrlOEncodingSubmitsButKeepsUserInputPending()
+    {
+        static void AssertCtrlO(ReadOnlySpan<byte> bytes)
+        {
+            var tracker = new UserInputTracker();
+            tracker.Process("typed"u8, false);
+
+            Assert.True(tracker.Process(bytes, false));
+            Assert.True(tracker.Pending);
+        }
+
+        AssertCtrlO([(byte)15]);
+        AssertCtrlO("\x1b[0;0;15;1;0;0_"u8);
+        AssertCtrlO("\x1b[27;5;111~"u8);
+        AssertCtrlO("\x1b[27;69;111~"u8);
+        AssertCtrlO("\x1b[111;5u"u8);
+        AssertCtrlO("\x1b[111;133u"u8);
+        AssertCtrlO("\x1b[15;1u"u8);
+    }
+
+    [Fact]
     public void Win32DecodedCharactersUseTheSameCsiReplyParser()
     {
         static byte[] Key(int unicode) => Encoding.ASCII.GetBytes($"\x1b[0;0;{unicode};1;0;0_");

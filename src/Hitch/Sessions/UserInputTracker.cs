@@ -128,9 +128,9 @@ internal sealed class UserInputTracker
         else if (track && (character is 14 or 16 or 18 or 25)) _pending = true; // history/restore: Ctrl+N/P/R/Y
         else if (track && character == 15)
         {
-            _pending = false;
+            _pending = true;
             submitted = true;
-        } // Ctrl+O accepts the current line and runs it.
+        } // Ctrl+O's binding is user-configurable, so keep protecting the line.
         else if (track && (character is 13 or 10))
         {
             _pending = false;
@@ -162,7 +162,7 @@ internal sealed class UserInputTracker
             if (modifier > 0) modifier = ((modifier - 1) & ~(64 | 128)) + 1;
             if (track && (code is 5 or 6)) { _pending = true; return false; }
             if (modifier == 5 && (code is 3 or 21 or 99 or 117)) { _pending = false; return false; } // Ctrl+C/U in modifyOtherKeys or kitty form
-            if (modifier == 5 && (code is 15 or 111)) { if (track) _pending = false; return track; }
+            if (modifier == 5 && (code is 15 or 111)) { if (track) _pending = true; return track; }
             if (modifier == 5 && (code is 14 or 16 or 18 or 25 or 110 or 112 or 114 or 121))
             { if (track) _pending = true; return false; }
             if (modifier == 3 && (code is 46 or 95)) { if (track) _pending = true; return false; } // Alt+. and Alt+_
@@ -191,6 +191,7 @@ internal sealed class UserInputTracker
     private bool TrackKeyCode(int code, bool track)
     {
         if (code is 3 or 21) { _pending = false; return false; }
+        if (code == 15) { if (track) _pending = true; return track; }
         if (code is 14 or 16 or 18 or 25 or 110 or 112 or 114 or 121)
         { if (track) _pending = true; return false; }
         if (code is 13 or 10)

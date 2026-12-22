@@ -180,8 +180,24 @@ public sealed class SessionControlTests
 
         var fourth = new Rig();
         fourth.Type("rm ");
-        Assert.True(fourth.Control.Handle(new PipeRequest("send-keys", ["C-o"], Force: true)).Response.Ok);
-        Assert.True(fourth.Send("C-c").Ok);
+        fourth.Type("\x0f");
+        Assert.False(fourth.Send("echo agent").Ok);
+        fourth.Type("\r");
+        fourth.Prompt(Cwd);
+        Assert.True(fourth.Send("echo agent").Ok);
+
+        var fifth = new Rig();
+        fifth.Type("rm ");
+        fifth.Type("\x0f");
+        Assert.False(fifth.Send("echo agent").Ok);
+        fifth.Type("\x03");
+        fifth.Prompt(Cwd);
+        Assert.True(fifth.Send("echo agent").Ok);
+
+        var sixth = new Rig();
+        sixth.Type("rm ");
+        Assert.True(sixth.Control.Handle(new PipeRequest("send-keys", ["C-o"], Force: true)).Response.Ok);
+        Assert.False(sixth.Send("C-c").Ok);
     }
 
     [Fact]

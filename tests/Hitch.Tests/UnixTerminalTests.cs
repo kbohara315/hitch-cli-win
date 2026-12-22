@@ -197,7 +197,7 @@ public sealed class UnixTerminalTests
             env: new Dictionary<string, string?> { ["PS1"] = "READY> " });
         s.WaitFor("READY> ");
         s.Terminal.WriteInput("stty -icanon -echo; echo RAWREADY; read -n1 answer\n"u8);
-        s.WaitFor("RAWREADY");
+        s.WaitFor("RAWREADY\r\n");
         Assert.False(s.Terminal.ShouldSkipInputTracking(false));
         Assert.False(s.Terminal.ShouldSkipInputTracking(true));
         s.Terminal.WriteInput("q"u8);
