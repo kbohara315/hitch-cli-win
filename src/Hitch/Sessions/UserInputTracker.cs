@@ -44,7 +44,10 @@ internal sealed class UserInputTracker
             var b = bytes[i];
             var carriedEscape = i == 0 && _escapeSplit;
             if (carriedEscape && b is not (byte)'[' and not (byte)'O')
+            {
                 _state = State.Ground;
+                if (IsHarmlessAltKey(b)) continue;
+            }
             ProcessByte(b, true, ref submitted, ref _state, _csi, ref _paste,
                 !carriedEscape && i + 1 < bytes.Length,
                 i + 1 < bytes.Length ? bytes[i + 1] : (byte)0);
@@ -67,7 +70,7 @@ internal sealed class UserInputTracker
                 {
                     if (track) _pending = true;
                 }
-                else TrackCharacter(b, track, ref submitted);
+                else TrackStringControl(b, track, ref submitted);
             }
             return;
         }
@@ -81,7 +84,7 @@ internal sealed class UserInputTracker
                 {
                     if (track) _pending = true;
                 }
-                else TrackCharacter(b, track, ref submitted);
+                else TrackStringControl(b, track, ref submitted);
             }
             else state = State.String;
             return;
@@ -98,12 +101,12 @@ internal sealed class UserInputTracker
                 _ => State.Ground
             };
             csi.Clear();
-            if (state == State.Ground && (b is (byte)'_' or (byte)'.')) TrackCharacter(b, track, ref submitted);
-            else if (state == State.Ground && (b is (byte)'\r' or (byte)'\n'))
+            if (state == State.Ground && IsHarmlessAltKey(b))
+                return;
+            if (state == State.Ground && b is not (byte)'[' and not (byte)'O' and not (byte)']' and not (byte)'P')
             {
                 if (track) _pending = true;
             }
-            else if (state == State.Ground && b < 0x20) TrackCharacter(b, track, ref submitted);
             return;
         }
         if (state == State.Ss3)
@@ -136,7 +139,6 @@ internal sealed class UserInputTracker
     private void TrackCharacter(int character, bool track, ref bool submitted)
     {
         if (character == 3) _pending = false; // Ctrl+C
-        else if (track && (character is 14 or 16 or 18 or 25)) _pending = true; // history/restore: Ctrl+N/P/R/Y
         else if (track && character == 15)
         {
             _pending = true;
@@ -147,7 +149,15 @@ internal sealed class UserInputTracker
             _pending = false;
             submitted = true;
         }
-        else if (track && character != 0x7f && (character == 9 || character >= 0x20)) _pending = true;
+        else if (character is 1 or 2 or 4 or 5 or 6 or 8 or 11 or 12 or 21 or 23 or 26 or 27 or 28 or 127) return;
+        else if (track) _pending = true;
+    }
+
+    private void TrackStringControl(int character, bool track, ref bool submitted)
+    {
+        if (character == 3) _pending = false;
+        else if (track && character == 15) { _pending = true; submitted = true; }
+        else if (track && (character is 14 or 16 or 18 or 25)) _pending = true;
     }
 
     private bool ProcessCsi(List<byte> csi, byte final, bool track, ref bool paste)
@@ -163,11 +173,24 @@ internal sealed class UserInputTracker
         {
             var parts = sequence.Split(';');
             if (!down) return false;
-            if ((character is 10 or 13) && int.TryParse(parts[4], out var controlState)
-                && (controlState & 0x1f) != 0)
+            if (character != 0 && int.TryParse(parts[4], out var controlState))
             {
-                if (track) _pending = true;
-                return false;
+                var modifiers = controlState & 0x1f;
+                var alt = (modifiers & 0x3) != 0;
+                var ctrl = (modifiers & 0xc) != 0;
+                var shift = (modifiers & 0x10) != 0;
+                if (alt && !ctrl && !shift && IsHarmlessAltKey(character)) return false;
+                if (ctrl && !alt && !shift && character is not (10 or 13))
+                {
+                    var submitted = false;
+                    TrackCharacter(character is >= 0x40 and <= 0x7f ? character & 0x1f : character, track, ref submitted);
+                    return submitted;
+                }
+                if (modifiers != 0)
+                {
+                    if (track) _pending = true;
+                    return false;
+                }
             }
             if (character != 0) return ProcessDecodedCharacter(character, track);
             if (track && (parts[0] is "33" or "34" or "38" or "40")) _pending = true;
@@ -176,16 +199,19 @@ internal sealed class UserInputTracker
         var parameters = sequence.Split(';');
         if ((final is (byte)'~' or (byte)'u') && TryModifiedKey(parameters, final, out var code, out var modifier))
         {
+            if (final == (byte)'u' && code is >= 57364 and <= 57387) return false; // Kitty F1-F24
             if (modifier > 0) modifier = ((modifier - 1) & ~(64 | 128)) + 1;
             if (track && (code is 5 or 6)) { _pending = true; return false; }
-            if (modifier == 5 && (code is 21 or 117)) return false; // Ctrl+U does not prove the line was cleared.
-            if (modifier == 5 && (code is 3 or 99)) { _pending = false; return false; } // Ctrl+C in modifyOtherKeys or kitty form
-            if (modifier == 5 && (code is 15 or 111)) { if (track) _pending = true; return track; }
-            if ((code is 10 or 13) && modifier != 1) { if (track) _pending = true; return false; }
-            if (modifier == 5 && (code is 14 or 16 or 18 or 25 or 110 or 112 or 114 or 121))
-            { if (track) _pending = true; return false; }
-            if (modifier == 3 && (code is 46 or 95)) { if (track) _pending = true; return false; } // Alt+. and Alt+_
             if (modifier == 1) return TrackKeyCode(code, track);
+            if (modifier == 5)
+            {
+                if (code is 10 or 13) { if (track) _pending = true; return false; }
+                var submitted = false;
+                TrackCharacter(code is >= 0x40 and <= 0x7f ? code & 0x1f : code, track, ref submitted);
+                return submitted;
+            }
+            if (modifier == 3 && IsHarmlessAltKey(code)) return false;
+            if (track) _pending = true;
             return false;
         }
         if (track && final == (byte)'~' && (sequence is "5" or "6")) { _pending = true; return false; }
@@ -212,17 +238,18 @@ internal sealed class UserInputTracker
         if (code == 3) { _pending = false; return false; }
         if (code == 21) return false;
         if (code == 15) { if (track) _pending = true; return track; }
-        if (code is 14 or 16 or 18 or 25 or 110 or 112 or 114 or 121)
-        { if (track) _pending = true; return false; }
         if (code is 13 or 10)
         {
             if (!track) return false;
             _pending = false;
             return true;
         }
-        if (track && (code == 9 || code >= 0x20 && code != 27 && code != 127)) _pending = true;
-        return false;
+        var submitted = false;
+        TrackCharacter(code, track, ref submitted);
+        return submitted;
     }
+
+    private static bool IsHarmlessAltKey(int code) => code is 8 or 127 or 98 or 100 or 102 or 57347;
 
     private static bool TryModifiedKey(string[] parameters, byte final, out int code, out int modifier)
     {
