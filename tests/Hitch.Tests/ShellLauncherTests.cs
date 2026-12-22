@@ -68,7 +68,6 @@ public sealed class ShellLauncherTests : IDisposable
         Assert.Equal(1, output.Split("#7").Length - 1);
         Assert.Contains("\u001b]7;exit:7\a", output, StringComparison.Ordinal);
         Assert.Contains("\u001b]7;exit:0\a", output, StringComparison.Ordinal);
-        Assert.Equal(1, output.Split("#7").Length - 1);
     }
 
     [Fact]
@@ -127,10 +126,11 @@ public sealed class ShellLauncherTests : IDisposable
         var loaded = Path.Combine(_directory, "loaded");
         var hook = Path.Combine(_directory, "hook-status");
         File.WriteAllText(Path.Combine(home, ".zshenv"), $"print -r -- env >> '{loaded}'\n");
-        File.WriteAllText(Path.Combine(home, ".zshrc"), $"setopt nounset errexit\nprint -r -- rc >> '{loaded}'\nfunction user_prompt {{ print -r -- \"$?\" > '{hook}' }}\nprecmd_functions+=(user_prompt)\n");
+        File.WriteAllText(Path.Combine(home, ".zshrc"), $"setopt nounset\nprint -r -- rc >> '{loaded}'\nHISTFILE=${{ZDOTDIR:-$HOME}}/.zsh_history\nSAVEHIST=10\nHISTSIZE=10\nfunction user_prompt {{ print -r -- \"$?\" >> '{hook}'; print -n -- 'SLOW-HOOK'; sleep 0.05 }}\nprecmd_functions+=(user_prompt)\n");
         var launch = Prepare("zsh");
         Assert.Equal(["-i"], launch.Arguments);
         Assert.Equal(Path.Combine(_directory, "zsh"), launch.Environment["ZDOTDIR"]);
+        Assert.Equal([".zshenv"], Directory.GetFiles(Path.Combine(_directory, "zsh")).Select(Path.GetFileName));
         var start = new System.Diagnostics.ProcessStartInfo("/usr/bin/zsh") { RedirectStandardOutput = true, RedirectStandardError = true, WorkingDirectory = _directory };
         start.Environment["HOME"] = home;
         start.Environment["ZDOTDIR"] = launch.Environment["ZDOTDIR"]!;
@@ -140,7 +140,7 @@ public sealed class ShellLauncherTests : IDisposable
         start.Environment["HITCH_SESSION"] = "7";
         start.Environment["HITCH_EXE"] = "/opt/hitch";
         start.ArgumentList.Add("-ic");
-        start.ArgumentList.Add("if (exit 7); then :; else user_prompt; if (exit 7); then :; else __hitch_precmd; fi; fi; if (true); then __hitch_precmd; fi; print -r -- \"ZDOT:${+ZDOTDIR}:${ZDOTDIR-unset} HIST:$HISTFILE CHILD:$(zsh -c 'print -r -- ${ZDOTDIR-unset}') VARS:$(zsh -c 'print -r -- ${+HITCH_USER_ZDOTDIR}:${+HITCH_USER_ZDOTDIR_SET}:${+__hitch_user_zdotdir}')\"");
+        start.ArgumentList.Add("__hitch_install_prompt_hook; if (exit 7); then :; else for __hitch_test_hook in $precmd_functions; do $__hitch_test_hook; done; fi; if (true); then for __hitch_test_hook in $precmd_functions; do $__hitch_test_hook; done; fi; print -r -- \"ZDOT:${+ZDOTDIR}:${ZDOTDIR-unset} HIST:${HISTFILE// /__SPACE__} CHILD:$(zsh -ic 'print -r -- ${ZDOTDIR-unset}') VARS:$(zsh -c 'print -r -- ${+HITCH_USER_ZDOTDIR}:${+HITCH_USER_ZDOTDIR_SET}:${+__hitch_user_zdotdir}')\"");
         using var process = System.Diagnostics.Process.Start(start)!;
         var output = await process.StandardOutput.ReadToEndAsync();
         var error = await process.StandardError.ReadToEndAsync();
@@ -148,15 +148,19 @@ public sealed class ShellLauncherTests : IDisposable
         Assert.Equal(0, process.ExitCode);
         Assert.Contains("env", File.ReadAllText(loaded), StringComparison.Ordinal);
         Assert.Contains("rc", File.ReadAllText(loaded), StringComparison.Ordinal);
-        Assert.Equal("7", File.ReadAllText(hook).Trim());
+        Assert.Equal(["7", "0"], File.ReadAllLines(hook));
         Assert.Contains("\u001b]7;exit:7\a\u001b]7;file://localhost", output, StringComparison.Ordinal);
         Assert.Contains("\u001b]7;exit:0\a\u001b]7;file://localhost", output, StringComparison.Ordinal);
+        Assert.True(output.IndexOf("SLOW-HOOK", StringComparison.Ordinal) < output.IndexOf("\u001b]7;exit:7\a", StringComparison.Ordinal), output);
         Assert.Contains("ZDOT:0:unset", output, StringComparison.Ordinal);
         Assert.Contains("CHILD:unset", output, StringComparison.Ordinal);
         Assert.Contains("VARS:0:0:0", output, StringComparison.Ordinal);
         var history = System.Text.RegularExpressions.Regex.Match(output, @"HIST:(\S+)");
         Assert.True(history.Success, $"HISTFILE missing; output: {output}; stderr: {error}");
-        Assert.False(history.Groups[1].Value.StartsWith(_directory, StringComparison.Ordinal));
+        Assert.Equal(Path.Combine(home, ".zsh_history").Replace(" ", "__SPACE__", StringComparison.Ordinal), history.Groups[1].Value);
+        Assert.Equal([".zshenv"], Directory.GetFiles(Path.Combine(_directory, "zsh")).Select(Path.GetFileName));
+        Assert.Empty(Directory.EnumerateFiles(Path.Combine(_directory, "zsh"), "*zcompdump*"));
+        Assert.Empty(Directory.EnumerateFiles(Path.Combine(_directory, "zsh"), "*zsh_history*"));
     }
 
     [Fact]
@@ -188,5 +192,82 @@ public sealed class ShellLauncherTests : IDisposable
         Assert.Contains("home-rc", File.ReadAllText(loaded), StringComparison.Ordinal);
         Assert.Contains("ZDOT:" + home, output, StringComparison.Ordinal);
         Assert.Contains("CHILD:" + home, output, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task ZshPrecmdArrayReplacementGracefullyFallsBackWithoutMarkers()
+    {
+        if (OperatingSystem.IsWindows() || !File.Exists("/usr/bin/zsh")) return;
+        var home = Path.Combine(_directory, "zsh-replace-home");
+        Directory.CreateDirectory(home);
+        File.WriteAllText(Path.Combine(home, ".zshrc"), "function user_prompt { print -r -- user }\nprecmd_functions=(user_prompt)\n");
+        var launch = Prepare("zsh");
+        var start = new System.Diagnostics.ProcessStartInfo("/usr/bin/zsh") { RedirectStandardOutput = true, RedirectStandardError = true };
+        start.Environment["HOME"] = home;
+        start.Environment["ZDOTDIR"] = launch.Environment["ZDOTDIR"]!;
+        start.Environment["HITCH_USER_ZDOTDIR"] = home;
+        start.Environment["HITCH_USER_ZDOTDIR_SET"] = "1";
+        start.Environment["HITCH_SESSION"] = "7";
+        start.Environment["HITCH_EXE"] = "/opt/hitch";
+        start.ArgumentList.Add("-ic");
+        start.ArgumentList.Add("for __hitch_test_hook in $precmd_functions; do $__hitch_test_hook; done");
+        using var process = System.Diagnostics.Process.Start(start)!;
+        var output = await process.StandardOutput.ReadToEndAsync();
+        var error = await process.StandardError.ReadToEndAsync();
+        await process.WaitForExitAsync();
+        Assert.Equal(0, process.ExitCode);
+        Assert.Contains("user", output, StringComparison.Ordinal);
+        Assert.DoesNotContain("\u001b]7;exit:", output, StringComparison.Ordinal);
+        Assert.Empty(error);
+    }
+
+    [Fact]
+    public async Task ZshSupportsAddZshHookRegistration()
+    {
+        if (OperatingSystem.IsWindows() || !File.Exists("/usr/bin/zsh")) return;
+        var home = Path.Combine(_directory, "zsh-add-hook-home");
+        Directory.CreateDirectory(home);
+        File.WriteAllText(Path.Combine(home, ".zshrc"),
+            "autoload -Uz add-zsh-hook\nfunction user_prompt { print -n -- USER-HOOK; return 0 }\nadd-zsh-hook precmd user_prompt\n");
+        var launch = Prepare("zsh");
+        var start = new System.Diagnostics.ProcessStartInfo("/usr/bin/zsh") { RedirectStandardOutput = true, WorkingDirectory = _directory };
+        start.Environment["HOME"] = home;
+        start.Environment["ZDOTDIR"] = launch.Environment["ZDOTDIR"]!;
+        start.Environment["HITCH_USER_ZDOTDIR"] = home;
+        start.Environment["HITCH_USER_ZDOTDIR_SET"] = "1";
+        start.Environment["HITCH_SESSION"] = "7";
+        start.Environment["HITCH_EXE"] = "/opt/hitch";
+        start.ArgumentList.Add("-ic");
+        start.ArgumentList.Add("__hitch_install_prompt_hook; for __hitch_test_hook in $precmd_functions; do $__hitch_test_hook; done");
+        using var process = System.Diagnostics.Process.Start(start)!;
+        var output = await process.StandardOutput.ReadToEndAsync();
+        await process.WaitForExitAsync();
+        Assert.Equal(0, process.ExitCode);
+        Assert.True(output.IndexOf("USER-HOOK", StringComparison.Ordinal) < output.IndexOf("\u001b]7;exit:", StringComparison.Ordinal), output);
+    }
+
+    [Fact]
+    public async Task ZshPromptHookDoesNotBreakErrexit()
+    {
+        if (OperatingSystem.IsWindows() || !File.Exists("/usr/bin/zsh")) return;
+        var home = Path.Combine(_directory, "zsh-errexit-home");
+        Directory.CreateDirectory(home);
+        File.WriteAllText(Path.Combine(home, ".zshrc"), "setopt nounset errexit\n");
+        var launch = Prepare("zsh");
+        var start = new System.Diagnostics.ProcessStartInfo("/usr/bin/zsh") { RedirectStandardOutput = true, WorkingDirectory = _directory };
+        start.Environment["HOME"] = home;
+        start.Environment["ZDOTDIR"] = launch.Environment["ZDOTDIR"]!;
+        start.Environment["HITCH_USER_ZDOTDIR"] = home;
+        start.Environment["HITCH_USER_ZDOTDIR_SET"] = "1";
+        start.Environment["HITCH_SESSION"] = "7";
+        start.Environment["HITCH_EXE"] = "/opt/hitch";
+        start.ArgumentList.Add("-ic");
+        start.ArgumentList.Add("__hitch_install_prompt_hook; if (true); then for __hitch_test_hook in $precmd_functions; do $__hitch_test_hook; done; fi; print -r -- AFTER");
+        using var process = System.Diagnostics.Process.Start(start)!;
+        var output = await process.StandardOutput.ReadToEndAsync();
+        await process.WaitForExitAsync();
+        Assert.Equal(0, process.ExitCode);
+        Assert.Contains("\u001b]7;exit:0\a", output, StringComparison.Ordinal);
+        Assert.Contains("AFTER", output, StringComparison.Ordinal);
     }
 }

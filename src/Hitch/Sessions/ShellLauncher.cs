@@ -53,9 +53,6 @@ internal static class ShellLauncher
                 var bootstrap = Path.Combine(sessionDirectory, "zsh");
                 SessionStore.CreatePrivateDirectory(bootstrap);
                 WriteFile(Path.Combine(bootstrap, ".zshenv"), ZshEnvBootstrap);
-                WriteFile(Path.Combine(bootstrap, ".zprofile"), ZshProfileBootstrap);
-                WriteFile(Path.Combine(bootstrap, ".zshrc"), ZshRcBootstrap);
-                WriteFile(Path.Combine(bootstrap, ".zlogin"), ZshLoginBootstrap);
                 environment["ZDOTDIR"] = bootstrap;
                 var userZdotdir = Environment.GetEnvironmentVariable("ZDOTDIR");
                 environment["HITCH_USER_ZDOTDIR"] = userZdotdir ?? Environment.GetEnvironmentVariable("HOME") ?? "";
@@ -129,63 +126,40 @@ internal static class ShellLauncher
         unhitch() { hitch off; }
         """;
 
+    // shortcut: a system zshenv that overwrites ZDOTDIR before user startup bypasses this shim; use a wrapper if that setup must be supported.
     internal const string ZshEnvBootstrap = """
-        __hitch_bootstrap_zdotdir=$ZDOTDIR
-        __hitch_user_zdotdir=${HITCH_USER_ZDOTDIR:-$HOME}
-        __hitch_user_zdotdir_set=${HITCH_USER_ZDOTDIR_SET:-0}
+        __hitch_user_zdotdir=$HITCH_USER_ZDOTDIR
+        __hitch_user_zdotdir_set=$HITCH_USER_ZDOTDIR_SET
         unset HITCH_USER_ZDOTDIR HITCH_USER_ZDOTDIR_SET
         if [[ $__hitch_user_zdotdir_set == 1 ]]; then ZDOTDIR=$__hitch_user_zdotdir; else unset ZDOTDIR; fi
         [[ -r "$__hitch_user_zdotdir/.zshenv" ]] && source "$__hitch_user_zdotdir/.zshenv"
         if (( ${+ZDOTDIR} )); then __hitch_user_zdotdir=$ZDOTDIR; __hitch_user_zdotdir_set=1
         else __hitch_user_zdotdir=$HOME; __hitch_user_zdotdir_set=0; fi
-        ZDOTDIR=$__hitch_bootstrap_zdotdir
-        """;
-
-    internal const string ZshProfileBootstrap = """
-        __hitch_bootstrap_zdotdir=$ZDOTDIR
         if [[ $__hitch_user_zdotdir_set == 1 ]]; then ZDOTDIR=$__hitch_user_zdotdir; else unset ZDOTDIR; fi
-        [[ -r "$__hitch_user_zdotdir/.zprofile" ]] && source "$__hitch_user_zdotdir/.zprofile"
-        if (( ${+ZDOTDIR} )); then __hitch_user_zdotdir=$ZDOTDIR; __hitch_user_zdotdir_set=1
-        else __hitch_user_zdotdir=$HOME; __hitch_user_zdotdir_set=0; fi
-        ZDOTDIR=$__hitch_bootstrap_zdotdir
-        """;
 
-    internal const string ZshRcBootstrap = """
-        __hitch_bootstrap_zdotdir=$ZDOTDIR
-        if [[ -n ${HISTFILE-} && "$HISTFILE" == "$__hitch_bootstrap_zdotdir/"* ]]; then
-            HISTFILE=$__hitch_user_zdotdir/${HISTFILE##*/}
-        fi
-        if [[ $__hitch_user_zdotdir_set == 1 ]]; then ZDOTDIR=$__hitch_user_zdotdir; else unset ZDOTDIR; fi
-        [[ -r "$__hitch_user_zdotdir/.zshrc" ]] && source "$__hitch_user_zdotdir/.zshrc"
-        if (( ${+ZDOTDIR} )); then __hitch_user_zdotdir=$ZDOTDIR; __hitch_user_zdotdir_set=1
-        else __hitch_user_zdotdir=$HOME; __hitch_user_zdotdir_set=0; fi
-        ZDOTDIR=$__hitch_bootstrap_zdotdir
-        function __hitch_precmd {
-            local __hitch_status=$?
-            printf '\033]7;exit:%d\007' $__hitch_status
+        function __hitch_capture_status {
+            __hitch_command_status=$?
+            return "$__hitch_command_status"
+        }
+        function __hitch_emit_markers {
+            printf '\033]7;exit:%d\007' "$__hitch_command_status"
             printf '\033]7;file://localhost%s\007' "${PWD//%/%25}"
             return 0
         }
-        precmd_functions+=(__hitch_precmd)
-        if [[ -o login ]]; then
-            ZDOTDIR=$__hitch_bootstrap_zdotdir
-        elif [[ $__hitch_user_zdotdir_set == 1 ]]; then
-            ZDOTDIR=$__hitch_user_zdotdir
-        else
-            unset ZDOTDIR
-        fi
-        unalias hitch unhitch 2>/dev/null || true
-        function hitch { "$HITCH_EXE" "$@" }
-        function unhitch { hitch off }
-        """;
-
-    internal const string ZshLoginBootstrap = """
-        __hitch_bootstrap_zdotdir=$ZDOTDIR
-        if [[ $__hitch_user_zdotdir_set == 1 ]]; then ZDOTDIR=$__hitch_user_zdotdir; else unset ZDOTDIR; fi
-        [[ -r "$__hitch_user_zdotdir/.zlogin" ]] && source "$__hitch_user_zdotdir/.zlogin"
-        if (( ${+ZDOTDIR} )); then __hitch_user_zdotdir=$ZDOTDIR; __hitch_user_zdotdir_set=1
-        else __hitch_user_zdotdir=$HOME; __hitch_user_zdotdir_set=0; fi
-        if [[ $__hitch_user_zdotdir_set == 1 ]]; then ZDOTDIR=$__hitch_user_zdotdir; else unset ZDOTDIR; fi
+        function __hitch_install_prompt_hook {
+            local __hitch_hook
+            local -a __hitch_user_hooks
+            unfunction __hitch_install_prompt_hook
+            for __hitch_hook in "${precmd_functions[@]}"; do
+                [[ $__hitch_hook == __hitch_install_prompt_hook || $__hitch_hook == __hitch_capture_status || $__hitch_hook == __hitch_emit_markers ]] || __hitch_user_hooks+=("$__hitch_hook")
+            done
+            precmd_functions=(__hitch_capture_status "${__hitch_user_hooks[@]}" __hitch_emit_markers)
+            unalias hitch unhitch 2>/dev/null || true
+            function hitch { "$HITCH_EXE" "$@" }
+            function unhitch { hitch off }
+        }
+        # shortcut: .zshrc may replace precmd_functions and discard this installer; Hitch then uses its existing completion guess.
+        precmd_functions+=(__hitch_install_prompt_hook)
         """;
 
     internal const string PowerShellBootstrap = """
