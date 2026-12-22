@@ -354,24 +354,22 @@ internal sealed unsafe class UnixTerminal : IManagedTerminal
         catch { return new(null, null, false); }
     }
 
-    public InputTrackingMode GetInputTrackingMode(bool hookedCommandPending)
+    public bool ShouldSkipInputTracking(bool hookedCommandPending)
     {
         // shortcut: foreground-group plus ICANON is a heuristic; canonical programs can consume Ctrl+D, and raw-mode exits can leave typeahead.
         try
         {
             int fd = _master;
-            if (_ended || fd < 0) return InputTrackingMode.Track;
+            if (_ended || fd < 0) return false;
             int pg = tcgetpgrp(fd);
-            if (pg <= 0) return InputTrackingMode.Track;
+            if (pg <= 0) return false;
             byte* attributes = stackalloc byte[TermiosBytes];
-            if (tcgetattr(fd, attributes) != 0) return InputTrackingMode.Track;
+            if (tcgetattr(fd, attributes) != 0) return false;
             ulong localFlags = IsMac ? *(ulong*)(attributes + LocalFlagsOffset) : *(uint*)(attributes + LocalFlagsOffset);
             ulong canonical = IsMac ? 0x100u : 0x2u;
-            if ((localFlags & canonical) != 0) return InputTrackingMode.Track;
-            if (pg != _pid) return InputTrackingMode.Skip;
-            return hookedCommandPending ? InputTrackingMode.TrackUntilPrompt : InputTrackingMode.Track;
+            return (localFlags & canonical) == 0 && pg != _pid;
         }
-        catch { return InputTrackingMode.Track; }
+        catch { return false; }
     }
 
     private string? ShellCwd()

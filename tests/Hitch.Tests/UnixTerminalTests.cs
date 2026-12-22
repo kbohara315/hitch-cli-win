@@ -158,13 +158,13 @@ public sealed class UnixTerminalTests
 
         s.Terminal.WriteInput("sleep 30\n"u8);
         WaitForForeground(s.Terminal, "sleep");
-        Assert.Equal(InputTrackingMode.Track, s.Terminal.GetInputTrackingMode(true)); // canonical input remains typeahead
+        Assert.False(s.Terminal.ShouldSkipInputTracking(true)); // canonical input remains typeahead
 
         s.Terminal.WriteInput([0x03]);
         WaitForForeground(s.Terminal, null);
         s.Terminal.WriteInput("stty -icanon -echo; sleep 30\n"u8);
         WaitForForeground(s.Terminal, "sleep");
-        Assert.Equal(InputTrackingMode.Skip, s.Terminal.GetInputTrackingMode(true)); // raw foreground program input is not shell input
+        Assert.True(s.Terminal.ShouldSkipInputTracking(true)); // raw foreground program input is not shell input
     }
 
     [Fact]
@@ -190,23 +190,18 @@ public sealed class UnixTerminalTests
     }
 
     [Fact]
-    public void NonCanonicalShellBuiltinStillTracksWhenThePromptHookSaysCommandPending()
+    public void NonCanonicalShellBuiltinIsNotSkippedWhenThePromptHookSaysCommandPending()
     {
         if (Skip || !File.Exists("/bin/bash")) return;
         using var s = new Session("/bin/bash", ["--norc", "--noprofile", "-i"],
             env: new Dictionary<string, string?> { ["PS1"] = "READY> " });
         s.WaitFor("READY> ");
-        s.Terminal.WriteInput("stty -icanon -echo; read -n1 answer\n"u8);
-        var sw = Stopwatch.StartNew();
-        while (s.Terminal.GetInputTrackingMode(true) != InputTrackingMode.TrackUntilPrompt)
-        {
-            Assert.True(sw.ElapsedMilliseconds < 5000, "shell builtin did not enter non-canonical mode");
-            Thread.Sleep(20);
-        }
-
-        Assert.Equal(InputTrackingMode.Track, s.Terminal.GetInputTrackingMode(false));
-        Assert.Equal(InputTrackingMode.TrackUntilPrompt, s.Terminal.GetInputTrackingMode(true));
+        s.Terminal.WriteInput("stty -icanon -echo; echo RAWREADY; read -n1 answer\n"u8);
+        s.WaitFor("RAWREADY");
+        Assert.False(s.Terminal.ShouldSkipInputTracking(false));
+        Assert.False(s.Terminal.ShouldSkipInputTracking(true));
         s.Terminal.WriteInput("q"u8);
+        s.WaitFor("READY> ");
     }
 
     private static void WaitForForeground(IManagedTerminal terminal, string? command)

@@ -14,8 +14,6 @@ internal sealed record ShellLaunch(
 /// </summary>
 internal readonly record struct Foreground(string? Command, string? WorkingDirectory, bool Authoritative);
 
-internal enum InputTrackingMode { Track, Skip, TrackUntilPrompt }
-
 /// <summary>
 /// The managed shell in a pseudoterminal, attached to the user's own terminal. Owns raw mode, window size,
 /// resizing, process inspection and teardown. All reads block; each Read method has a single caller thread.
@@ -43,8 +41,8 @@ internal interface IManagedTerminal : IDisposable
     /// <summary>On-demand and cheap; never called on a timer.</summary>
     Foreground GetForeground();
 
-    /// <summary>Whether user keystrokes should be tracked as shell input, program input, or until the next hooked prompt.</summary>
-    InputTrackingMode GetInputTrackingMode(bool hookedCommandPending);
+    /// <summary>Whether user keystrokes are going to a foreground program rather than a shell line.</summary>
+    bool ShouldSkipInputTracking(bool hookedCommandPending);
 
     /// <summary>Ends the shell and its descendants with bounded escalation. Idempotent; returns when Exited has completed (at most ~3 s).</summary>
     void Stop();

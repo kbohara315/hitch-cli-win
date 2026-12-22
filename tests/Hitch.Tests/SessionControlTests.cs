@@ -34,8 +34,7 @@ public sealed class SessionControlTests
         public void Print(string text) { var bytes = Encoding.UTF8.GetBytes(text); Transcript.Append(bytes); Activity.OutputReceived(bytes); }
         public PipeResponse Send(params string[] keys) => Control.Handle(new PipeRequest("send-keys", keys)).Response;
         public PipeResponse Ask(string action, int? tail = null) => Control.Handle(new PipeRequest(action, Tail: tail)).Response;
-        public void Type(string text, InputTrackingMode mode = InputTrackingMode.Track) =>
-            Control.ForwardKeyboard(Encoding.UTF8.GetBytes(text), () => mode, () => { });
+        public void Type(string text) => Control.ForwardKeyboard(Encoding.UTF8.GetBytes(text), () => false, () => { });
     }
 
     [Fact]
@@ -189,7 +188,7 @@ public sealed class SessionControlTests
     public void Win32EnterThroughForwardKeyboardStartsActivity()
     {
         var rig = new Rig();
-        rig.Control.ForwardKeyboard("\x1b[13;28;13;1;0;0_"u8, () => InputTrackingMode.Track, () => { });
+        rig.Control.ForwardKeyboard("\x1b[13;28;13;1;0;0_"u8, () => false, () => { });
 
         Assert.True(rig.Ask("status").CommandRunning);
     }
@@ -202,50 +201,19 @@ public sealed class SessionControlTests
 
         Assert.False(rig.Send("C-u").Ok);
         Assert.True(rig.Control.Handle(new PipeRequest("send-keys", ["C-u"], Force: true)).Response.Ok);
-        rig.Control.ForwardKeyboard("\u001b[I"u8, () => InputTrackingMode.Track, () => { });
+        rig.Control.ForwardKeyboard("\u001b[I"u8, () => false, () => { });
 
         Assert.True(rig.Send("echo agent").Ok);
     }
 
     [Fact]
-    public void TrackUntilPromptDoesNotExpireMultiByteTypeahead()
+    public void KeyboardInputRemainsProtectedAfterTheNextPromptMarker()
     {
         var rig = new Rig();
-        rig.Prompt(Cwd);
-        rig.Type("qecho USER", InputTrackingMode.TrackUntilPrompt);
-        Assert.False(rig.Send("echo agent").Ok);
-
+        Assert.True(rig.Send("read -n1", "Enter").Ok);
+        rig.Control.ForwardKeyboard("q"u8, () => false, () => { });
         rig.Prompt(Cwd);
         Assert.False(rig.Send("echo agent").Ok);
-
-        var permanent = new Rig();
-        permanent.Prompt(Cwd);
-        permanent.Type("typed", InputTrackingMode.Track);
-        permanent.Prompt(Cwd);
-        Assert.False(permanent.Send("echo agent").Ok);
-    }
-
-    [Fact]
-    public void TrackUntilPromptLaterKeystrokeMakesContinuationPermanent()
-    {
-        var rig = new Rig();
-        rig.Prompt(Cwd);
-        rig.Type("q", InputTrackingMode.TrackUntilPrompt);
-        rig.Type("echo USER", InputTrackingMode.TrackUntilPrompt);
-        rig.Prompt(Cwd);
-
-        Assert.False(rig.Send("echo agent").Ok);
-    }
-
-    [Fact]
-    public void TrackUntilPromptClearsSingleCharacterReadAfterItsPromptMarker()
-    {
-        var rig = new Rig();
-        rig.Prompt(Cwd);
-        rig.Type("q", InputTrackingMode.TrackUntilPrompt);
-        rig.Prompt(Cwd);
-
-        Assert.True(rig.Send("echo agent").Ok);
     }
 
     [Fact]

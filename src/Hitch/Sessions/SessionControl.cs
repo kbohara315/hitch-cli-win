@@ -1,5 +1,4 @@
 using Hitch.Protocol;
-using Hitch.Terminals;
 
 namespace Hitch.Sessions;
 
@@ -13,7 +12,6 @@ internal sealed class SessionControl(string sessionId, ActivityMonitor activity,
     private const int MeasureAbove = 100_000;
     private readonly object _inputGate = new();
     private readonly UserInputTracker _userInput = new();
-    private long? _pendingUntilPrompt;
 
     public ControlReply Handle(PipeRequest request)
     {
@@ -80,7 +78,6 @@ internal sealed class SessionControl(string sessionId, ActivityMonitor activity,
         // One agent at a time: the idle check and the send are a unit, so a second sender sees the first one's command as running.
         lock (_inputGate)
         {
-            RefreshPromptBoundPending();
             var state = activity.Snapshot();
             if (_userInput.Pending && !request.Force)
                 return new PipeResponse(false,
@@ -100,7 +97,6 @@ internal sealed class SessionControl(string sessionId, ActivityMonitor activity,
             if (encoded.Any(b => b is (byte)'\r' or (byte)'\n' or 3 or 15 or 21))
             {
                 _userInput.Clear();
-                _pendingUntilPrompt = null;
             }
             writeInput(encoded);
         }
@@ -108,32 +104,14 @@ internal sealed class SessionControl(string sessionId, ActivityMonitor activity,
     }
 
     /// <summary>Forwards physical keyboard input under the same gate as agent validation and writes.</summary>
-    public void ForwardKeyboard(ReadOnlySpan<byte> bytes, Func<InputTrackingMode> getTrackingMode, Action write)
+    public void ForwardKeyboard(ReadOnlySpan<byte> bytes, Func<bool> shouldSkipTracking, Action write)
     {
         lock (_inputGate)
         {
-            RefreshPromptBoundPending();
-            var promptCount = activity.HookedPromptCount;
-            var mode = getTrackingMode();
-            var wasPending = _userInput.Pending;
-            var submitted = _userInput.Process(bytes, mode == InputTrackingMode.Skip);
+            var submitted = _userInput.Process(bytes, shouldSkipTracking());
             if (submitted)
                 activity.InputSent("\r"u8);
-            if (mode == InputTrackingMode.TrackUntilPrompt && bytes.Length == 1
-                && !wasPending && _userInput.Pending && !submitted)
-                _pendingUntilPrompt = promptCount;
-            else
-                _pendingUntilPrompt = null;
             write();
-        }
-    }
-
-    private void RefreshPromptBoundPending()
-    {
-        if (_pendingUntilPrompt is { } count && activity.HookedPromptCount > count)
-        {
-            _userInput.Clear();
-            _pendingUntilPrompt = null;
         }
     }
 
