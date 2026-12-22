@@ -212,7 +212,7 @@ public sealed class ActivityMonitorTests : IDisposable
         var m = Monitor();
         m.OutputReceived(Marker(_dir));
 
-        m.InputSent([15]);
+        m.InputSent([(byte)15]);
 
         Assert.True(m.Snapshot().CommandRunning);
     }
