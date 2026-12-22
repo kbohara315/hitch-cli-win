@@ -111,7 +111,7 @@ internal sealed class UserInputTracker
         if (state == State.Ss3)
         {
             if (track && ConsumeQuoted()) { state = State.Ground; return; }
-            if (track && (b is (byte)'A' or (byte)'B' or (byte)'P' or (byte)'Q' or (byte)'R' or (byte)'S')) _pending = true;
+            if (track && (b is (byte)'A' or (byte)'B' or (byte)'C' or (byte)'P' or (byte)'Q' or (byte)'R' or (byte)'S')) _pending = true;
             state = State.Ground;
             return;
         }
@@ -262,7 +262,12 @@ internal sealed class UserInputTracker
         }
         // Cursor reports, focus, DA, and pure cursor movement are terminal replies or navigation.
         if (final is (byte)'R' or (byte)'I' or (byte)'O' or (byte)'c') return false;
-        if (final is (byte)'C' or (byte)'D' or (byte)'H' or (byte)'F')
+        if (final == (byte)'C')
+        {
+            if (track && !ConsumeQuoted()) _pending = true;
+            return false;
+        }
+        if (final is (byte)'D' or (byte)'H' or (byte)'F')
         {
             if (track) ConsumeQuoted();
             return false;

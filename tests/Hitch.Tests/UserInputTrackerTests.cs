@@ -346,6 +346,29 @@ public sealed class UserInputTrackerTests
     }
 
     [Fact]
+    public void RightArrowSetsPendingAcrossVtEncodings()
+    {
+        foreach (var sequence in new[] { "\x1b[C", "\x1bOC", "\x1b[1;5C" })
+        {
+            var tracker = new UserInputTracker();
+            tracker.Process(Encoding.ASCII.GetBytes(sequence), false);
+            Assert.True(tracker.Pending);
+        }
+
+        var left = new UserInputTracker();
+        left.Process("\x1b[D"u8, false);
+        Assert.False(left.Pending);
+
+        var home = new UserInputTracker();
+        home.Process("\x1b[H"u8, false);
+        Assert.False(home.Pending);
+
+        var end = new UserInputTracker();
+        end.Process("\x1b[F"u8, false);
+        Assert.False(end.Pending);
+    }
+
+    [Fact]
     public void ControlHistoryAndKittyModifiedKeysUpdatePendingState()
     {
         var tracker = new UserInputTracker();
