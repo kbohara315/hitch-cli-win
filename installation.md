@@ -10,6 +10,16 @@ This guide installs Hitch for the **current Windows user** and makes the command
 
 ## Install from this repository
 
+For the one-command install of the latest release, open PowerShell on Windows x64 (Windows 10 version 1809 or newer) and run:
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "`$script = (Invoke-WebRequest -UseBasicParsing 'https://raw.githubusercontent.com/kbohara315/hitch-cli-win/main/scripts/install.ps1').Content; Invoke-Expression `$script"
+```
+
+It downloads and SHA256-verifies the self-contained Native AOT release, installs for the current user in `%LOCALAPPDATA%\Hitch`, and reuses Hitch's setup to configure PowerShell/CMD integration and user PATH with backups. No .NET runtime/SDK or administrator access is required. Open a fresh shell and type `hitch`.
+
+The source-build steps below remain available:
+
 Open PowerShell in the repository root and publish the self-contained executable:
 
 ```powershell
@@ -29,7 +39,17 @@ Review the prompt and enter `y` to continue. Setup then:
 3. Adds the Hitch function to the Windows PowerShell 5.1 and PowerShell 7 profile files, preserving other profile content.
 4. Backs up files it replaces under `%LOCALAPPDATA%\Hitch\backups` and records the previous user PATH there if it changes it.
 
-Setup does not require administrator access. It broadcasts the PATH change to Windows. Restart open PowerShell and CMD windows after setup so they load the updated profile and PATH. Processes that were already running keep their old PATH; restart Windows Terminal or the IDE/agent host that launched the shell if `hitch` is still not recognized. The installer does not install the optional agent skill; `hitch --skill` prints the built-in agent instructions.
+Setup does not require administrator access. It broadcasts the PATH change to Windows. Restart open PowerShell and CMD windows after setup so they load the updated profile and PATH. Processes that were already running keep their old PATH; restart Windows Terminal or the IDE/agent host that launched the shell if `hitch` is still not recognized.
+
+## Install the agent skill
+
+The shell installer does not install the agent skill. To add it for Claude Code, Codex and OpenCode, run:
+
+```
+hitch setup skill
+```
+
+It writes the skill to `~/.claude/skills/hitch` (Claude Code) and `~/.agents/skills/hitch` (Codex and OpenCode), and backs up a different version it replaces. Restart the agent afterwards. Run it again after updating Hitch.
 
 ## Verify the installation
 

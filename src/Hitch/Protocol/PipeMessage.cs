@@ -4,7 +4,8 @@ public sealed record PipeRequest(
     string Action,
     string[]? Keys = null,
     bool Force = false,
-    int? Tail = null);
+    int? Tail = null,
+    long? Since = null);
 
 public sealed record PipeResponse(
     bool Ok,
@@ -12,4 +13,7 @@ public sealed record PipeResponse(
     string? Output = null,
     string? SessionId = null,
     string? WorkingDirectory = null,
-    bool CommandRunning = false);
+    bool CommandRunning = false,
+    long? Position = null,
+    string? UnfinishedLine = null,
+    bool Guessed = false);

@@ -1,0 +1,108 @@
+using Hitch.Protocol;
+
+namespace Hitch.Sessions;
+
+/// <summary>Answers agent requests for one shared session. Knows nothing about transport.</summary>
+internal sealed class SessionControl(string sessionId, ActivityMonitor activity, Transcript transcript,
+    Action<byte[]> writeInput, Action stop)
+{
+    private const int DefaultTail = 80;
+    // Past this many chars the JSON may approach the frame limit (6 bytes per char at worst), so measure it.
+    private const int MeasureAbove = 100_000;
+    private readonly object _inputGate = new();
+
+    public ControlReply Handle(PipeRequest request)
+    {
+        switch (request.Action?.ToLowerInvariant())
+        {
+            case null:
+                return Reply(new PipeResponse(false, "Missing session action."));
+
+            case "status":
+                {
+                    var state = activity.Snapshot();
+                    return Reply(new PipeResponse(true, SessionId: sessionId, WorkingDirectory: state.WorkingDirectory,
+                        CommandRunning: state.CommandRunning, Message: state.ActiveCommand,
+                        Position: transcript.Position, UnfinishedLine: transcript.UnfinishedLine, Guessed: state.Guessed));
+                }
+
+            case "capture":
+                {
+                    var state = activity.Snapshot();
+                    var lines = request.Tail ?? DefaultTail;
+                    return Reply(Fit(request.Since is { } since ? transcript.TailSince(lines, since) : transcript.Tail(lines), recent =>
+                        new PipeResponse(true, SessionId: sessionId, Output: recent,
+                            WorkingDirectory: state.WorkingDirectory, CommandRunning: state.CommandRunning)));
+                }
+
+            case "context":
+                {
+                    var state = activity.Snapshot();
+                    var recent = transcript.Tail(request.Tail ?? DefaultTail);
+                    var nl = Environment.NewLine;
+                    var running = state.CommandRunning ? $"running: {state.ActiveCommand}" : "idle";
+                    var active = state.CommandRunning ? transcript.CommandTail(5) : string.Empty;
+                    var head = $"session: {sessionId}{nl}cwd: {state.WorkingDirectory}{nl}command: {running}"
+                               + (active.Length > 0 ? $"{nl}--- active output ---{nl}{active}" : string.Empty);
+                    return Reply(Fit(recent, tail => new PipeResponse(true, SessionId: sessionId,
+                        Output: head + (tail.Length > 0 ? $"{nl}--- recent output ---{nl}{tail}" : string.Empty),
+                        WorkingDirectory: state.WorkingDirectory, CommandRunning: state.CommandRunning)));
+                }
+
+            case "send-keys":
+                return Reply(SendKeys(request));
+
+            case "stop":
+                return new ControlReply(new PipeResponse(true, "Stopping shared session.", SessionId: sessionId), stop);
+
+            default:
+                return Reply(new PipeResponse(false, $"Unknown session action '{request.Action}'."));
+        }
+    }
+
+    private PipeResponse SendKeys(PipeRequest request)
+    {
+        var keys = request.Keys ?? [];
+        if (keys.Length == 0)
+            return new PipeResponse(false, "Provide text or keys to send.");
+        if (Array.IndexOf(keys, null!) >= 0)
+            return new PipeResponse(false, "Keys must not contain null.");
+
+        var encoded = KeyEncoder.Encode(keys);
+        long position;
+        // One agent at a time: the idle check and the send are a unit, so a second sender sees the first one's command as running.
+        lock (_inputGate)
+        {
+            var state = activity.Snapshot();
+            if (state.CommandRunning && !request.Force
+                && !KeyEncoder.IsControlOnly(keys) && !KeyEncoder.StartsWithInterrupt(keys))
+                return new PipeResponse(false, "A foreground process is running. Use --force to send text anyway.",
+                    SessionId: sessionId, WorkingDirectory: state.WorkingDirectory, CommandRunning: true);
+
+            position = transcript.Position;
+            activity.InputSent(encoded);
+            writeInput(encoded);
+        }
+        return new PipeResponse(true, "Input sent.", SessionId: sessionId, Position: position);
+    }
+
+    /// <summary>Drops the oldest whole lines of <paramref name="recent"/> until the response fits one frame.</summary>
+    private static PipeResponse Fit(string recent, Func<string, PipeResponse> build)
+    {
+        var response = build(recent);
+        if (recent.Length <= MeasureAbove)
+            return response;
+        for (var size = FramedJson.PayloadSize(response); size > FramedJson.MaxMessageBytes && recent.Length > 0;
+             size = FramedJson.PayloadSize(response))
+        {
+            // Drop the share that overflows plus 10% slack; the loop corrects any misjudged escaping.
+            var cut = (int)(recent.Length * (1 - 0.9 * FramedJson.MaxMessageBytes / size));
+            var newline = recent.IndexOf('\n', cut);
+            recent = newline < 0 ? string.Empty : recent[(newline + 1)..];
+            response = build(recent);
+        }
+        return response;
+    }
+
+    private static ControlReply Reply(PipeResponse response) => new(response);
+}

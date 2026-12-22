@@ -1,98 +1,83 @@
 using System.Diagnostics;
 using System.Text.Json;
-using System.Collections.Concurrent;
-using System.Security.Cryptography;
-using System.Text;
 
 namespace Hitch.Sessions;
 
+/// <summary>One private directory per live session, holding session.json and the host's own files.</summary>
 public sealed class SessionStore
 {
     internal static readonly TimeSpan IncompleteRecordGracePeriod = TimeSpan.FromSeconds(5);
-    private readonly ConcurrentDictionary<string, object> _stateLocks = new(StringComparer.OrdinalIgnoreCase);
+    private const UnixFileMode PrivateDirectoryMode = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute;
     private readonly string _root;
 
-    public SessionStore(string? root = null)
-    {
-        _root = root ?? Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            "Hitch",
-            "sessions");
-    }
+    public SessionStore(string? root = null) => _root = root ?? GetDefaultRoot();
 
     public string Root => _root;
+
+    private static string GetDefaultRoot()
+    {
+        if (OperatingSystem.IsWindows())
+            return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Hitch", "sessions");
+
+        if (Environment.GetEnvironmentVariable("XDG_RUNTIME_DIR") is { Length: > 0 } runtime)
+            return Path.Combine(runtime, "hitch", "sessions");
+
+        // Not .../hitch/sessions: that is the original Hitch's directory and pruning would delete its live sessions.
+        var state = Environment.GetEnvironmentVariable("XDG_STATE_HOME") is { Length: > 0 } stateHome ? stateHome
+            : Environment.GetEnvironmentVariable("HOME") is { Length: > 0 } home ? Path.Combine(home, ".local", "state")
+            : throw new InvalidOperationException("HOME or XDG_STATE_HOME must be set to store Hitch sessions securely.");
+        return Path.Combine(state, "hitch-cli-win", "sessions");
+    }
 
     public string SessionDirectory(string id) => Path.Combine(_root, id);
 
     public string RecordPath(string id) => Path.Combine(SessionDirectory(id), "session.json");
 
-    public string StatePath(string id) => Path.Combine(SessionDirectory(id), "state.json");
+    /// <summary>Creates a file only its owner can use (executable when asked); the one place private files are made.</summary>
+    internal static FileStream CreatePrivateFile(string path, FileMode mode, bool executable = false)
+    {
+        var options = new FileStreamOptions { Mode = mode, Access = FileAccess.Write };
+        if (!OperatingSystem.IsWindows())
+            options.UnixCreateMode = executable ? PrivateDirectoryMode : UnixFileMode.UserRead | UnixFileMode.UserWrite;
+        return new FileStream(path, options);
+    }
 
-    public string OutputPath(string id) => Path.Combine(SessionDirectory(id), "output.log");
-
-    public string ActiveOutputPath(string id) => Path.Combine(SessionDirectory(id), "active-output.log");
+    internal static void CreatePrivateDirectory(string path)
+    {
+        if (OperatingSystem.IsWindows()) Directory.CreateDirectory(path);
+        else Directory.CreateDirectory(path, PrivateDirectoryMode);
+    }
 
     public void Save(SessionRecord record)
     {
-        Directory.CreateDirectory(SessionDirectory(record.Id));
-        WriteJsonAtomically(RecordPath(record.Id), record);
-        SaveState(record.Id, new SessionState(false, null, record.WorkingDirectory, DateTimeOffset.UtcNow));
+        CreatePrivateDirectory(SessionDirectory(record.Id));
+        var path = RecordPath(record.Id);
+        var temporary = path + ".tmp";
+        using (var file = CreatePrivateFile(temporary, FileMode.Create))
+            JsonSerializer.Serialize(file, record, SessionStoreJsonContext.Default.SessionRecord);
+        File.Move(temporary, path, overwrite: true);
     }
 
-    public void SaveState(string id, SessionState state)
-    {
-        Directory.CreateDirectory(SessionDirectory(id));
-        lock (_stateLocks.GetOrAdd(id, static _ => new object()))
-            WriteJsonAtomically(StatePath(id), state);
-    }
-
-    public SessionState ReadState(string id)
-    {
-        lock (_stateLocks.GetOrAdd(id, static _ => new object()))
-        {
-            try
-            {
-                return JsonSerializer.Deserialize(File.ReadAllText(StatePath(id)), SessionStoreJsonContext.Default.SessionState)
-                    ?? new SessionState(false, null, string.Empty, DateTimeOffset.UtcNow);
-            }
-            catch (IOException)
-            {
-                return new SessionState(false, null, string.Empty, DateTimeOffset.UtcNow);
-            }
-            catch (JsonException)
-            {
-                return new SessionState(false, null, string.Empty, DateTimeOffset.UtcNow);
-            }
-        }
-    }
-
+    /// <summary>Live sessions by start time. Prunes dead hosts and abandoned startups on the way.</summary>
     public IReadOnlyList<SessionRecord> ListLive()
     {
-        Directory.CreateDirectory(_root);
         var live = new List<SessionRecord>();
+        if (!Directory.Exists(_root))
+            return live;
         foreach (var directory in Directory.EnumerateDirectories(_root))
         {
             var path = Path.Combine(directory, "session.json");
-            if (!File.Exists(path))
-            {
-                if (IsPastStartupGracePeriod(Directory.GetLastWriteTimeUtc(directory), DateTime.UtcNow))
-                    TryDeleteDirectory(directory);
-                continue;
-            }
-            SessionRecord? record;
+            SessionRecord? record = null;
             try
             {
-                record = JsonSerializer.Deserialize(File.ReadAllText(path), SessionStoreJsonContext.Default.SessionRecord);
+                record = JsonSerializer.Deserialize(File.ReadAllBytes(path), SessionStoreJsonContext.Default.SessionRecord);
             }
-            catch (IOException)
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or JsonException)
             {
-                continue;
-            }
-            catch (JsonException)
-            {
-                // A directory without a readable record may be an interrupted startup.
-                // Preserve the grace period so another host can finish initialization.
-                if (IsPastStartupGracePeriod(File.GetLastWriteTimeUtc(path), DateTime.UtcNow))
+                // Missing or half-written: an interrupted startup is pruned only after the grace period,
+                // so another host can finish initialising.
+                var written = File.Exists(path) ? File.GetLastWriteTimeUtc(path) : Directory.GetLastWriteTimeUtc(directory);
+                if (IsPastStartupGracePeriod(written, DateTime.UtcNow))
                     TryDeleteDirectory(directory);
                 continue;
             }
@@ -103,53 +88,37 @@ public sealed class SessionStore
                 TryDeleteDirectory(directory);
         }
 
-        return live.OrderBy(record => record.StartedAt).ToArray();
+        live.Sort(static (a, b) => a.StartedAt.CompareTo(b.StartedAt));
+        return live;
     }
 
-    public SessionRecord? Find(string id)
-    {
-        var sessions = ListLive();
-        var exact = sessions.FirstOrDefault(record => record.Id.Equals(id, StringComparison.OrdinalIgnoreCase));
-        if (exact is not null)
-            return exact;
-
-        var matches = sessions.Where(record => record.Id.StartsWith(id, StringComparison.OrdinalIgnoreCase)).ToArray();
-        return matches.Length == 1 ? matches[0] : null;
-    }
+    // Exact only: IDs are small integers, so a prefix match would hit another session (1 -> 10).
+    public SessionRecord? Find(string id) =>
+        ListLive().FirstOrDefault(record => record.Id.Equals(id, StringComparison.OrdinalIgnoreCase));
 
     public void Delete(string id) => TryDeleteDirectory(SessionDirectory(id));
 
+    /// <summary>
+    /// Claims the lowest free id by creating its session.json exclusively (works across processes on every OS).
+    /// The empty file reads as an interrupted startup until Save replaces it, and is pruned after the grace period.
+    /// </summary>
     public string AllocateId()
     {
-        var identity = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(Path.GetFullPath(_root))))[..16];
-        using var mutex = new Mutex(false, $"Local\\Hitch.SessionIds.{identity}");
-        var acquired = false;
-        try
+        CreatePrivateDirectory(_root);
+        _ = ListLive(); // prunes confirmed stale sessions before their ids are reused
+        for (var number = 1; ; number++)
         {
+            var id = number.ToString();
+            CreatePrivateDirectory(SessionDirectory(id));
             try
             {
-                acquired = mutex.WaitOne(TimeSpan.FromSeconds(5));
+                CreatePrivateFile(RecordPath(id), FileMode.CreateNew).Dispose();
+                return id;
             }
-            catch (AbandonedMutexException)
+            catch (IOException) when (File.Exists(RecordPath(id)))
             {
-                acquired = true;
+                // Taken by a live session or a concurrent allocator.
             }
-            if (!acquired)
-                throw new IOException("Timed out allocating a shared session ID.");
-
-            // Listing also prunes confirmed stale records before reusing their IDs.
-            _ = ListLive();
-            var id = 1;
-            while (Directory.Exists(SessionDirectory(id.ToString())))
-                id++;
-            var sessionId = id.ToString();
-            Directory.CreateDirectory(SessionDirectory(sessionId));
-            return sessionId;
-        }
-        finally
-        {
-            if (acquired)
-                mutex.ReleaseMutex();
         }
     }
 
@@ -161,37 +130,16 @@ public sealed class SessionStore
         try
         {
             using var process = Process.GetProcessById(record.ProcessId);
-            if (process.HasExited)
-                return false;
             // PID alone is reusable; matching the recorded start time avoids treating a later
             // unrelated process as a live session after a host crash.
-            return Math.Abs((process.StartTime.ToUniversalTime() - record.StartedAt.UtcDateTime).TotalSeconds) < 10;
+            return !process.HasExited
+                && Math.Abs((process.StartTime.ToUniversalTime() - record.StartedAt.UtcDateTime).TotalSeconds) < 10;
         }
-        catch (ArgumentException)
+        catch (Exception exception) when (exception is ArgumentException or InvalidOperationException
+                                          or System.ComponentModel.Win32Exception)
         {
             return false;
         }
-        catch (InvalidOperationException)
-        {
-            return false;
-        }
-        catch (System.ComponentModel.Win32Exception)
-        {
-            return false;
-        }
-    }
-
-    private static void WriteJsonAtomically<T>(string path, T value)
-    {
-        var temporary = path + ".tmp";
-        System.Text.Json.Serialization.Metadata.JsonTypeInfo typeInfo = value switch
-        {
-            SessionRecord record => SessionStoreJsonContext.Default.SessionRecord,
-            SessionState state => SessionStoreJsonContext.Default.SessionState,
-            _ => throw new NotSupportedException($"Session JSON type {typeof(T)} is not registered.")
-        };
-        File.WriteAllText(temporary, JsonSerializer.Serialize(value, typeInfo));
-        File.Move(temporary, path, overwrite: true);
     }
 
     private static void TryDeleteDirectory(string directory)
@@ -201,13 +149,9 @@ public sealed class SessionStore
             if (Directory.Exists(directory))
                 Directory.Delete(directory, recursive: true);
         }
-        catch (IOException)
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
-            // A live host can briefly hold a file while it is shutting down.
-        }
-        catch (UnauthorizedAccessException)
-        {
-            // Leave inaccessible stale data for a later cleanup attempt.
+            // A live host can briefly hold a file while shutting down; a later listing retries.
         }
     }
 }

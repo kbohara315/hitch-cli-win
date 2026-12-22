@@ -1,0 +1,43 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: test and AOT smoke (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+      - name: Install Native AOT prerequisites and zsh (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y clang zlib1g-dev zsh
+      - name: Run test suite
+        run: dotnet test Hitch.sln -c Release
+      - name: Publish Native AOT executable
+        run: dotnet publish src/Hitch/Hitch.csproj -c Release -p:PublishProfile=NativeAot -o artifacts/ci
+      - name: Smoke-test executable
+        shell: bash
+        run: |
+          exe=artifacts/ci/hitch
+          [ "$RUNNER_OS" = Windows ] && exe=artifacts/ci/hitch.exe
+          test -f "$exe"
+          "$exe" --version
+          "$exe" --help

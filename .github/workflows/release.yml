@@ -1,0 +1,95 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: build ${{ matrix.rid }}
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - { rid: win-x64, os: windows-latest }
+          - { rid: linux-x64, os: ubuntu-22.04 }
+          - { rid: linux-arm64, os: ubuntu-22.04-arm }
+          - { rid: osx-arm64, os: macos-latest }
+          - { rid: osx-x64, os: macos-15-intel }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+      - name: Locate MSVC x64 linker
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+          if (-not (Test-Path -LiteralPath $vswhere)) { throw "Visual Studio locator not found: $vswhere" }
+          $installation = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (-not $installation) { throw 'No Visual Studio installation with the MSVC x64 tools was found.' }
+          $vcRoot = Join-Path $installation 'VC\Tools\MSVC'
+          $linker = Get-ChildItem -LiteralPath $vcRoot -Directory | Sort-Object { [version]($_.Name -split '\\+')[0] } -Descending | ForEach-Object { Join-Path $_.FullName 'bin\Hostx64\x64' } | Where-Object { Test-Path (Join-Path $_ 'link.exe') } | Select-Object -First 1
+          if (-not $linker) { throw "MSVC x64 linker (link.exe) not found under $vcRoot." }
+          "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          $linker | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+      - name: Install Native AOT prerequisites and zsh (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y clang zlib1g-dev zsh
+      - name: Run tests
+        run: dotnet test Hitch.sln -c Release
+      - name: Publish Native AOT executable
+        run: dotnet publish src/Hitch/Hitch.csproj -c Release -r ${{ matrix.rid }} -p:PublishProfile=NativeAot -o artifacts/publish
+      - name: Smoke-test and package
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p artifacts/assets
+          if [ "$RUNNER_OS" = Windows ]; then
+            exe=artifacts/publish/hitch.exe
+          else
+            exe=artifacts/publish/hitch
+          fi
+          test -f "$exe"
+          "$exe" --version
+          "$exe" --help
+          if [ "$RUNNER_OS" = Windows ]; then
+            cp "$exe" artifacts/assets/hitch.exe
+            (cd artifacts/assets && printf '%s' "$(sha256sum hitch.exe | cut -d' ' -f1)" > hitch.exe.sha256)
+          else
+            archive="hitch-${{ matrix.rid }}.tar.gz"
+            tar -C artifacts/publish -czf "artifacts/assets/$archive" hitch
+            (cd artifacts/assets && shasum -a 256 "$archive" > "$archive.sha256")
+          fi
+          ls -l artifacts/assets
+      - uses: actions/upload-artifact@v4
+        with:
+          name: assets-${{ matrix.rid }}
+          path: artifacts/assets/*
+          if-no-files-found: error
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: assets-*
+          merge-multiple: true
+          path: assets
+      - name: Create GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ls -l assets
+          gh release create "${{ github.ref_name }}" assets/* --repo "${{ github.repository }}" --title "${{ github.ref_name }}" --generate-notes

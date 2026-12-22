@@ -1,218 +1,133 @@
-using System.Diagnostics;
-using Hitch.Native;
+using Hitch.Protocol;
+using Hitch.Terminals;
 
 namespace Hitch.Sessions;
 
-public sealed class SessionHost(SessionStore store)
+/// <summary>Runs one shared session: shell in a pty mirrored to the user's terminal, answering agents over the control channel.</summary>
+internal sealed class SessionHost(SessionStore store, Func<ShellLaunch, IManagedTerminal>? startTerminal = null, string? hostExecutable = null)
 {
-    public async Task<int> RunAsync(string shell, string shellArguments, CancellationToken cancellationToken = default)
+    private readonly Func<ShellLaunch, IManagedTerminal> _start = startTerminal ?? ManagedTerminal.Start;
+    private volatile bool _stopRequested;
+    private volatile byte _lastOutputByte = (byte)'\n';
+
+    /// <summary>Blocks until the session ends. Returns the shell's exit code, or 0 when it was stopped on request.</summary>
+    public int Run(string? requestedShell)
     {
         var id = store.AllocateId();
-        var pipeName = "hitch-" + id;
-        var startedAt = DateTimeOffset.UtcNow;
-        var syncPath = Environment.GetEnvironmentVariable("HITCH_CWD_SYNC_FILE");
-        var cwd = Environment.CurrentDirectory;
-        var size = ConsoleModeScope.GetSize();
-        var redirectShellOutput = Console.IsOutputRedirected;
-        using var terminalMode = ConsoleModeScope.Enter();
-        var hostExecutable = ResolveHostExecutable();
-        var cmdShimPath = Path.Combine(store.SessionDirectory(id), "hitch.cmd");
-        await File.WriteAllTextAsync(cmdShimPath, "@echo off\r\n\"%HITCH_EXE%\" %*\r\nexit /b %ERRORLEVEL%\r\n", cancellationToken);
-
-        if (IsPowerShell(shell))
-        {
-            var bootstrapPath = Path.Combine(store.SessionDirectory(id), "prompt.ps1");
-            await File.WriteAllTextAsync(bootstrapPath, ManagedShellPrompt.PowerShellBootstrap, cancellationToken);
-            shellArguments += $" -NoExit -File \"{bootstrapPath}\"";
-        }
-
-        var oldSession = Environment.GetEnvironmentVariable("HITCH_SESSION");
-        var oldPipe = Environment.GetEnvironmentVariable("HITCH_PIPE");
-        var oldHostPid = Environment.GetEnvironmentVariable("HITCH_HOST_PID");
-        var oldExecutable = Environment.GetEnvironmentVariable("HITCH_EXE");
-        var oldPath = Environment.GetEnvironmentVariable("PATH");
-        var oldPrompt = Environment.GetEnvironmentVariable("PROMPT");
-        Environment.SetEnvironmentVariable("HITCH_SESSION", id);
-        Environment.SetEnvironmentVariable("HITCH_PIPE", pipeName);
-        Environment.SetEnvironmentVariable("HITCH_HOST_PID", Environment.ProcessId.ToString());
-        Environment.SetEnvironmentVariable("HITCH_EXE", hostExecutable);
-        Environment.SetEnvironmentVariable("PATH", store.SessionDirectory(id) + Path.PathSeparator + oldPath);
-        if (Path.GetFileNameWithoutExtension(shell).Equals("cmd", StringComparison.OrdinalIgnoreCase))
-            Environment.SetEnvironmentVariable("PROMPT", "$E]7;file://localhost/$P$E\\$S$E[32m#" + id + "$E[0m$S" + (oldPrompt ?? "$P$G"));
+        var directory = store.SessionDirectory(id);
+        IManagedTerminal? terminal = null;
+        using var cancellation = new CancellationTokenSource();
         try
         {
-            await using var shellSession = ConPtySession.Start(
-                shell,
-                shellArguments,
-                cwd,
-                size.Columns,
-                size.Rows,
-                redirectStandardOutput: redirectShellOutput);
-            var record = new SessionRecord(id, Environment.ProcessId, shell, cwd, pipeName, startedAt);
-            store.Save(record);
-            var activity = new SessionActivityTracker(store.ReadState(id));
-            await using var outputLog = new BoundedOutputLog(store.OutputPath(id));
-            await using var activeLog = new BoundedOutputLog(store.ActiveOutputPath(id), 8 * 1024 * 1024, 7 * 1024 * 1024);
-            var stop = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            using var shutdown = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            var pipeServer = new SessionPipeServer(pipeName, id, store, shellSession, outputLog, activeLog, activity,
-                () =>
-                {
-                    shellSession.KillTree();
-                    stop.TrySetResult();
-                });
-            Console.WriteLine($"Hitch session {id} · {Path.GetFileName(shell)}");
+            var address = ControlChannel.AddressFor(id, directory);
+            var launch = ShellLauncher.Prepare(requestedShell, id, address, directory,
+                hostExecutable ?? ResolveHostExecutable(), Environment.CurrentDirectory);
+            Console.WriteLine($"Hitch session {id} · {Path.GetFileName(launch.Executable)}");
             Console.WriteLine("Agent commands can now inspect and control this session. Press Ctrl+\\ or run `hitch off` to stop it.");
+            terminal = _start(launch);
+            var shell = terminal;
+            // SessionStore compares this with the process start time to tell a live host from a reused PID.
+            using var self = System.Diagnostics.Process.GetCurrentProcess();
+            var startedAt = new DateTimeOffset(self.StartTime.ToUniversalTime());
+            var transcript = new Transcript();
+            var activity = new ActivityMonitor(launch.WorkingDirectory, shell.GetForeground, transcript);
+            string? finalDirectory = null;
+            void Stop()
+            {
+                _stopRequested = true;
+                try { finalDirectory ??= activity.Snapshot().WorkingDirectory; } catch (Exception) { /* the marker cwd below still applies */ }
+                try { shell.Stop(); } catch (ObjectDisposedException) { } // late keyboard end-of-input
+            }
 
-            var outputTask = PumpOutputAsync(shellSession, outputLog, activeLog, store, activity, id, shutdown.Token);
-            var inputTask = PumpInputAsync(shellSession, store, activity, id, shutdown.Token);
-            var pipeTask = pipeServer.RunAsync(shutdown.Token);
-            var monitorTask = MonitorStateAsync(shellSession, store, activity, id, activeLog, shutdown.Token);
-            var resizeTask = MonitorResizeAsync(shellSession, shutdown.Token);
-            var exitTask = shellSession.WaitForExitAsync(shutdown.Token);
+            // The shell's first prompt must not show before agents can reach the session, so listen before attaching.
+            var control = new SessionControl(id, activity, transcript, bytes => shell.WriteInput(bytes), Stop);
+            var record = new SessionRecord(id, Environment.ProcessId, launch.Executable, launch.WorkingDirectory, address, startedAt);
+            var listening = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            Exception? controlFailure = null;
+            var serving = ControlChannel.ServeAsync(address, control.Handle, () => { store.Save(record); listening.TrySetResult(); }, cancellation.Token);
+            serving.ContinueWith(task =>
+            {
+                controlFailure = task.Exception!.GetBaseException();
+                if (!listening.TrySetResult()) Stop();
+            }, TaskContinuationOptions.OnlyOnFaulted);
+            if (!listening.Task.Wait(TimeSpan.FromSeconds(5)) && controlFailure is null)
+                controlFailure = new TimeoutException("the control channel did not start");
+            if (controlFailure is not null)
+                throw new IOException($"Could not serve the session: {controlFailure.Message}", controlFailure);
 
-            var exitCode = await SessionLifecycle.RunAsync(
-                exitTask,
-                inputTask,
-                stop.Task,
-                () => { if (!shellSession.HasExited) shellSession.KillTree(); },
-                shellSession.ClosePseudoConsole,
-                outputTask,
-                shutdown.Cancel,
-                [pipeTask, monitorTask, resizeTask],
-                shellSession.DisposeAsync);
+            shell.Attach();
+            var output = new Thread(() => PumpOutput(shell, activity, transcript, Stop)) { IsBackground = true, Name = "hitch-output" };
+            output.Start();
+            new Thread(() => PumpKeyboard(shell, activity, Stop)) { IsBackground = true, Name = "hitch-keyboard" }.Start();
 
-            var finalState = store.ReadState(id);
-            if (!string.IsNullOrWhiteSpace(syncPath) && Directory.Exists(finalState.CurrentDirectory))
-                await File.WriteAllTextAsync(syncPath, finalState.CurrentDirectory, cancellationToken);
-            return exitCode;
+            var exitCode = shell.Exited.GetAwaiter().GetResult();
+            output.Join(TimeSpan.FromSeconds(2));
+            cancellation.Cancel();
+            if (controlFailure is not null)
+                throw new IOException($"Could not serve the session: {controlFailure.Message}", controlFailure);
+
+            // A killed shell leaves its prompt unfinished; start the caller's next output on a fresh line.
+            if (_lastOutputByte != '\n')
+                shell.WriteDisplay("\r\n"u8);
+            if (finalDirectory is null)
+                try { finalDirectory = activity.Snapshot().WorkingDirectory; } catch (Exception) { }
+            if (Environment.GetEnvironmentVariable("HITCH_CWD_SYNC_FILE") is { Length: > 0 } syncPath
+                && finalDirectory is not null && Directory.Exists(finalDirectory))
+                File.WriteAllText(syncPath, finalDirectory);
+            return _stopRequested ? 0 : exitCode;
         }
         finally
         {
-            Environment.SetEnvironmentVariable("HITCH_SESSION", oldSession);
-            Environment.SetEnvironmentVariable("HITCH_PIPE", oldPipe);
-            Environment.SetEnvironmentVariable("HITCH_HOST_PID", oldHostPid);
-            Environment.SetEnvironmentVariable("HITCH_EXE", oldExecutable);
-            Environment.SetEnvironmentVariable("PATH", oldPath);
-            Environment.SetEnvironmentVariable("PROMPT", oldPrompt);
+            cancellation.Cancel();
+            terminal?.Dispose();
             store.Delete(id);
         }
     }
 
-    private static bool IsPowerShell(string executable)
+    private void PumpOutput(IManagedTerminal shell, ActivityMonitor activity, Transcript transcript, Action stop)
     {
-        var name = Path.GetFileNameWithoutExtension(executable);
-        return name.Equals("powershell", StringComparison.OrdinalIgnoreCase)
-               || name.Equals("pwsh", StringComparison.OrdinalIgnoreCase);
+        var buffer = new byte[64 * 1024];
+        try
+        {
+            int read;
+            while ((read = shell.ReadOutput(buffer)) > 0)
+            {
+                var bytes = buffer.AsSpan(0, read);
+                shell.WriteDisplay(bytes);
+                transcript.Append(bytes); // first: whoever sees the prompt must also find the output before it
+                activity.OutputReceived(bytes);
+                _lastOutputByte = bytes[^1];
+            }
+        }
+        catch (Exception exception) when (exception is IOException or ObjectDisposedException) { stop(); }
+    }
+
+    // Ctrl+\ or the end of input stops the session; everything else goes to the shell.
+    private static void PumpKeyboard(IManagedTerminal shell, ActivityMonitor activity, Action stop)
+    {
+        var buffer = new byte[4096];
+        try
+        {
+            int read;
+            while ((read = shell.ReadKeyboard(buffer)) > 0)
+            {
+                var bytes = buffer.AsSpan(0, read);
+                if (bytes.Contains((byte)0x1c)) break;
+                activity.InputSent(bytes);
+                shell.WriteInput(bytes);
+            }
+            stop();
+        }
+        catch (Exception exception) when (exception is IOException or ObjectDisposedException) { stop(); }
     }
 
     private static string ResolveHostExecutable()
     {
-        var processPath = Environment.ProcessPath;
-        if (processPath is not null
-            && Path.GetFileNameWithoutExtension(processPath).Equals("hitch", StringComparison.OrdinalIgnoreCase))
-            return processPath;
-        var appHost = Path.Combine(AppContext.BaseDirectory, "hitch.exe");
-        if (File.Exists(appHost))
-            return appHost;
-        throw new InvalidOperationException("Could not locate hitch.exe to expose the session commands to the managed shell.");
-    }
-
-    private static async Task PumpOutputAsync(
-        IConPtySession shell,
-        BoundedOutputLog outputLog,
-        BoundedOutputLog activeLog,
-        SessionStore store,
-        SessionActivityTracker activity,
-        string id,
-        CancellationToken cancellationToken)
-    {
-        var stdout = Console.OpenStandardOutput();
-        var parser = new CwdMarkerParser();
-        await shell.PumpOutputAsync(async bytes =>
-        {
-            await stdout.WriteAsync(bytes, cancellationToken);
-            await stdout.FlushAsync(cancellationToken);
-            await outputLog.AppendAsync(bytes, cancellationToken);
-            var cwd = parser.Observe(bytes.Span);
-            if (cwd is not null)
-            {
-                store.SaveState(id, activity.PromptObserved(cwd, DateTimeOffset.UtcNow));
-            }
-            if (activity.Current.CommandRunning)
-                await activeLog.AppendAsync(bytes, cancellationToken);
-        }, cancellationToken);
-    }
-
-    private static async Task PumpInputAsync(IConPtySession shell, SessionStore store, SessionActivityTracker activity,
-        string sessionId, CancellationToken cancellationToken)
-    {
-        var stdin = Console.OpenStandardInput();
-        var buffer = new byte[4096];
-        try
-        {
-            while (!cancellationToken.IsCancellationRequested)
-            {
-                var read = await stdin.ReadAsync(buffer, cancellationToken);
-                if (read == 0)
-                    return;
-                if (buffer.AsSpan(0, read).Contains((byte)0x1c))
-                {
-                    shell.KillTree();
-                    return;
-                }
-                if (buffer.AsSpan(0, read).Contains((byte)'\r'))
-                    MarkCommandSubmitted(store, activity, sessionId);
-                await shell.WriteInputAsync(buffer.AsMemory(0, read), cancellationToken);
-            }
-        }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { }
-        catch (IOException) { }
-    }
-
-    private static async Task MonitorStateAsync(
-        IConPtySession shell,
-        SessionStore store,
-        SessionActivityTracker activity,
-        string id,
-        BoundedOutputLog activeLog,
-        CancellationToken cancellationToken)
-    {
-        bool wasRunning = false;
-        while (!cancellationToken.IsCancellationRequested && !shell.HasExited)
-        {
-            var active = ProcessTreeInspector.GetDescendantNames(shell.ProcessId)
-                .FirstOrDefault(name => !name.Equals("hitch", StringComparison.OrdinalIgnoreCase)
-                                        && !name.Equals("conhost", StringComparison.OrdinalIgnoreCase));
-            var old = activity.Current;
-            var running = active is not null || !old.AtPrompt;
-            if (running && !wasRunning)
-                await File.WriteAllBytesAsync(store.ActiveOutputPath(id), [], cancellationToken);
-            var observed = activity.ProcessObserved(active, DateTimeOffset.UtcNow);
-            if (!ReferenceEquals(observed, old))
-                store.SaveState(id, observed);
-            wasRunning = running;
-            await Task.Delay(400, cancellationToken);
-        }
-    }
-
-    private static void MarkCommandSubmitted(SessionStore store, SessionActivityTracker activity, string id)
-    {
-        store.SaveState(id, activity.Submitted(DateTimeOffset.UtcNow));
-    }
-
-    private static async Task MonitorResizeAsync(IConPtySession shell, CancellationToken cancellationToken)
-    {
-        var previous = ConsoleModeScope.GetSize();
-        while (!cancellationToken.IsCancellationRequested && !shell.HasExited)
-        {
-            await Task.Delay(250, cancellationToken);
-            var current = ConsoleModeScope.GetSize();
-            if (current != previous)
-            {
-                shell.Resize(current.Columns, current.Rows);
-                previous = current;
-            }
-        }
+        if (Environment.ProcessPath is { } path
+            && Path.GetFileNameWithoutExtension(path).Equals("hitch", StringComparison.OrdinalIgnoreCase))
+            return path;
+        var appHost = Path.Combine(AppContext.BaseDirectory, OperatingSystem.IsWindows() ? "hitch.exe" : "hitch");
+        return File.Exists(appHost) ? appHost
+            : throw new InvalidOperationException("Could not locate the Hitch executable to expose session commands to the managed shell.");
     }
 }
