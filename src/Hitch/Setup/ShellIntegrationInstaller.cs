@@ -39,6 +39,23 @@ public sealed class ShellIntegrationInstaller
     public Task<bool> InstallNonInteractiveAsync(string? executablePath = null, CancellationToken cancellationToken = default)
         => InstallCoreAsync(executablePath, requireConfirmation: false, cancellationToken);
 
+    /// <summary>Installs the agent skill for the current user. Codex and OpenCode both read ~/.agents/skills.</summary>
+    public string[] InstallSkill(string content, string? home = null)
+    {
+        var claude = home is null ? Environment.GetEnvironmentVariable("CLAUDE_CONFIG_DIR") : null;
+        home ??= Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        if (home.Length == 0)
+            throw new InvalidOperationException("The home directory could not be found.");
+        string[] roots = [string.IsNullOrEmpty(claude) ? Path.Combine(home, ".claude") : claude, Path.Combine(home, ".agents")];
+        return [.. roots.Select(root =>
+        {
+            var path = Path.Combine(root, "skills", "hitch", "SKILL.md");
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            WriteIfChanged(path, content);
+            return path;
+        })];
+    }
+
     private async Task<bool> InstallCoreAsync(string? executablePath, bool requireConfirmation, CancellationToken cancellationToken)
     {
         var executable = executablePath ?? ResolveExecutable();
@@ -274,7 +291,7 @@ public sealed class ShellIntegrationInstaller
         var backupDirectory = Path.Combine(_root, "backups");
         Directory.CreateDirectory(backupDirectory);
         var parent = Path.GetFileName(Path.GetDirectoryName(path)) ?? "root";
-        var name = parent + "-" + Path.GetFileName(path) + "." + DateTimeOffset.UtcNow.ToString("yyyyMMddHHmmssfff") + ".bak";
+        var name = parent + "-" + Path.GetFileName(path) + "." + DateTimeOffset.UtcNow.ToString("yyyyMMddHHmmssfffffff") + ".bak";
         File.Copy(path, Path.Combine(backupDirectory, name), overwrite: false);
     }
 

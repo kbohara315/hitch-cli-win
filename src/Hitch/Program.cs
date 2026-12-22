@@ -294,7 +294,9 @@ internal static class Program
     {
         if (args.FirstOrDefault()?.Equals("skill", StringComparison.OrdinalIgnoreCase) == true)
         {
-            Console.WriteLine("Install the Hitch agent skill with `npx skills add kbohara315/hitch-cli-win --skill hitch`, or run `hitch --skill` to print its instructions.");
+            foreach (var path in new ShellIntegrationInstaller().InstallSkill(GetAgentInstructions()))
+                Console.WriteLine($"Installed {path}");
+            Console.WriteLine("Restart Claude Code, Codex or OpenCode to load the skill.");
             return 0;
         }
         var nonInteractive = args.Any(argument => argument.Equals("--yes", StringComparison.OrdinalIgnoreCase)
@@ -384,6 +386,7 @@ internal static class Program
         Console.WriteLine("  hitch send-keys -t ID [--force] [--tail N] KEYS  Send text or keys to a managed shell");
         Console.WriteLine("  hitch kill SESSION-ID           End a managed shell session");
         Console.WriteLine("  hitch setup [--yes]             Install shell integration (PowerShell/CMD on Windows, Bash/Zsh on Linux and macOS)");
+        Console.WriteLine("  hitch setup skill               Install the agent skill for Claude Code, Codex and OpenCode");
         Console.WriteLine("  hitch --skill                   Print built-in agent instructions");
     }
 

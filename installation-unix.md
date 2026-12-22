@@ -16,6 +16,14 @@ The installer picks the archive for your OS and CPU (`hitch-linux-x64`, `hitch-l
 
 Start a shared session with `hitch` (or `hitch on`); the session shell follows `$SHELL` and falls back to Bash. The wrapper returns to the invoking shell and restores the managed shell's final working directory. While the session is running, use `hitch status`, `hitch context`, `hitch capture`, `hitch send-keys`, and `hitch off` from another shell owned by the same user.
 
+## Install the agent skill
+
+```
+hitch setup skill
+```
+
+It writes the skill to `~/.claude/skills/hitch` (Claude Code) and `~/.agents/skills/hitch` (Codex and OpenCode), and backs up a different version it replaces. Restart the agent afterwards. Run it again after updating Hitch.
+
 ## Where data lives
 
 The session socket and metadata live in the session directory under `$XDG_RUNTIME_DIR` when it is set; otherwise in `${XDG_STATE_HOME:-~/.local/state}/hitch-cli-win/sessions` (macOS usually has no `XDG_RUNTIME_DIR`, so it uses the fallback). Directories are created with owner-only access. Transcripts are kept in memory only (1 MB per session), so nothing you typed or saw is written to disk.

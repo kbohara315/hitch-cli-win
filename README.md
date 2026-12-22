@@ -94,17 +94,17 @@ hitch.exe send-keys -t <session-id> "Get-Location" Enter
 hitch.exe kill <session-id>
 ```
 
-Run `hitch.exe setup` for an explicit, confirmed installation of the PowerShell profiles and CMD wrapper. Setup backs up modified files and adds its wrapper directory to the user PATH; `hitch.exe setup --yes` skips only the confirmation prompt. The built-in `hitch.exe --skill` prints agent instructions. Install the reusable skill separately with the npx skills CLI.
+Run `hitch.exe setup` for an explicit, confirmed installation of the PowerShell profiles and CMD wrapper. Setup backs up modified files and adds its wrapper directory to the user PATH; `hitch.exe setup --yes` skips only the confirmation prompt. The built-in `hitch.exe --skill` prints agent instructions. Install the agent skill separately with `hitch setup skill`.
 
 ## Install the agent skill
 
-The root `SKILL.md` is the source of truth for agent instructions. `hitch --skill` prints that same content. To install it for OpenCode with the [npx skills CLI](https://github.com/vercel-labs/skills):
+To teach Claude Code, Codex and OpenCode to use your shared terminals:
 
-```powershell
-npx skills add kbohara315/hitch-cli-win --skill hitch --agent opencode
+```
+hitch setup skill
 ```
 
-Omit `--agent opencode` to let the CLI detect installed agents, or add `--global` to install the skill for your user instead of the current project.
+It writes the skill to `~/.claude/skills/hitch` (Claude Code) and `~/.agents/skills/hitch` (Codex and OpenCode), and backs up a different version it replaces. Restart the agent afterwards. Run it again after updating Hitch. `hitch --skill` prints the same text, whose source is the root `SKILL.md`.
 
 Windows keeps session metadata under `%LOCALAPPDATA%\Hitch\sessions`. Linux and macOS keep a socket and metadata in the session directory under `$XDG_RUNTIME_DIR` when it is set, otherwise in `${XDG_STATE_HOME:-~/.local/state}/hitch-cli-win/sessions`. Transcripts are held in memory (a 1 MB ring per session) and never written to disk. Active data is removed when the managed shell ends; dead session directories are pruned the next time Hitch lists sessions.
 

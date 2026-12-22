@@ -43,13 +43,13 @@ Setup does not require administrator access. It broadcasts the PATH change to Wi
 
 ## Install the agent skill
 
-The shell installer does not install agent skills. To install the repository's Hitch skill for OpenCode, run:
+The shell installer does not install the agent skill. To add it for Claude Code, Codex and OpenCode, run:
 
-```powershell
-npx skills add kbohara315/hitch-cli-win --skill hitch --agent opencode
+```
+hitch setup skill
 ```
 
-Omit `--agent opencode` to let `npx skills` detect installed agents, or add `--global` for a user-wide skill. `hitch --skill` prints the same instructions without installing the skill.
+It writes the skill to `~/.claude/skills/hitch` (Claude Code) and `~/.agents/skills/hitch` (Codex and OpenCode), and backs up a different version it replaces. Restart the agent afterwards. Run it again after updating Hitch.
 
 ## Verify the installation
 
