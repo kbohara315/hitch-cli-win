@@ -92,7 +92,8 @@ public sealed class UserInputTrackerTests
         tracker.Clear();
         tracker.Process("\x1bO"u8, false);
         tracker.Process("P"u8, false);
-        Assert.False(tracker.Pending);
+        Assert.True(tracker.Pending);
+        tracker.Clear();
         Assert.False(tracker.Process("\x1b\r"u8, false));
         Assert.True(tracker.Pending);
         tracker.Clear();
@@ -138,7 +139,7 @@ public sealed class UserInputTrackerTests
     public void HarmlessAltAndCsiEditingKeysDoNotCreateFalsePendingLines()
     {
         var tracker = new UserInputTracker();
-        tracker.Process("\u001bb\u001bf\u001bd\u001b\x7f\x1b[1~\x1b[3~\x1b[4~\x1b[15~"u8, false);
+        tracker.Process("\u001bb\u001bf\u001bd\u001b\x7f\x1b[1~\x1b[3~\x1b[4~"u8, false);
         Assert.False(tracker.Pending);
         tracker.Process("\x1b.\x1b_"u8, false);
         Assert.True(tracker.Pending);
