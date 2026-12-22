@@ -250,7 +250,9 @@ public sealed class ShellLauncherTests : IDisposable
         var result = await RunInteractiveZshAsync(home, launch, home, "true", "exit");
         var output = result.Output;
         Assert.Equal(0, result.ExitCode);
-        Assert.True(output.IndexOf("USER-HOOK", StringComparison.Ordinal) < output.IndexOf("\u001b]7;exit:", StringComparison.Ordinal), output);
+        var lastUserHook = output.LastIndexOf("USER-HOOK", StringComparison.Ordinal);
+        var lastMarker = output.LastIndexOf("\u001b]7;exit:", StringComparison.Ordinal);
+        Assert.True(lastUserHook >= 0 && lastMarker > lastUserHook, output);
     }
 
     [Fact]

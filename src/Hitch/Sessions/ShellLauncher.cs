@@ -155,7 +155,7 @@ internal static class ShellLauncher
             unalias hitch unhitch 2>/dev/null || true
             function hitch { "$HITCH_EXE" "$@" }
             function unhitch { hitch off }
-            # zsh snapshots hook functions at prompt start, so emit here once; later prompts use the appended last hook.
+            # The first marker precedes copied user hooks; later markers run after them via the appended last hook.
             __hitch_emit_markers "$__hitch_status"
             return 0
         }
