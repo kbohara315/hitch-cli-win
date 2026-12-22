@@ -31,7 +31,7 @@ public sealed class SessionControlTests
         }
 
         public void Prompt(string cwd) => Activity.OutputReceived(Encoding.UTF8.GetBytes($"\u001b]7;file://localhost/{Uri.EscapeDataString(cwd)}\u0007"));
-        public void Print(string text) { var bytes = Encoding.UTF8.GetBytes(text); Activity.OutputReceived(bytes); Transcript.Append(bytes); }
+        public void Print(string text) { var bytes = Encoding.UTF8.GetBytes(text); Transcript.Append(bytes); Activity.OutputReceived(bytes); }
         public PipeResponse Send(params string[] keys) => Control.Handle(new PipeRequest("send-keys", keys)).Response;
         public PipeResponse Ask(string action, int? tail = null) => Control.Handle(new PipeRequest(action, Tail: tail)).Response;
     }

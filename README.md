@@ -90,7 +90,7 @@ While a session is active, other processes running as the same Windows user can 
 hitch.exe status
 hitch.exe context
 hitch.exe capture -t <session-id> --tail 80
-hitch.exe send-keys -t <session-id> "Get-Location" Enter
+hitch.exe send-keys -t <session-id> --wait 60 "dotnet test" Enter
 hitch.exe kill <session-id>
 ```
 

@@ -214,6 +214,8 @@ internal static class Program
         var record = ResolveSession(parsed.Target);
         if (record is null)
             return 1;
+        if (parsed.Wait is { } seconds)
+            return await SendAndWaitAsync(record, parsed, seconds);
         var response = await ControlChannel.SendAsync(record.PipeName, new PipeRequest("send-keys", parsed.Keys, parsed.Force));
         if (response.Message is not null)
             Console.WriteLine(response.Message);
@@ -226,41 +228,73 @@ internal static class Program
         return response.Ok ? 0 : 1;
     }
 
-    internal sealed record SendKeysArgs(string? Target, bool Force, int Tail, string[] Keys, string? Error);
+    private static async Task<int> SendAndWaitAsync(SessionRecord record, SendKeysArgs args, int seconds)
+    {
+        var wait = new CommandWait(request => ControlChannel.SendAsync(record.PipeName, request));
+        var (outcome, response) = await wait.RunAsync(args.Keys, args.Force, args.Tail, TimeSpan.FromSeconds(seconds));
+        if (!response.Ok)
+        {
+            Console.Error.WriteLine(response.Message ?? "Input failed.");
+            return 1;
+        }
+        if (!string.IsNullOrWhiteSpace(response.Output))
+        {
+            if (response.Output.AsSpan().Count('\n') + 1 >= args.Tail)
+                Console.WriteLine($"[hitch] last {args.Tail} lines; use --tail for more");
+            Console.WriteLine(response.Output);
+        }
+        Console.WriteLine("[hitch] " + outcome switch
+        {
+            WaitOutcome.Finished => "finished",
+            WaitOutcome.LooksFinished => "looks finished (this shell does not report its prompt)",
+            WaitOutcome.MaybeWaitingForInput => "still running, may be waiting for input",
+            WaitOutcome.NotInterrupted => $"still running {seconds}s after C-c; the rest was not sent",
+            _ => $"still running after {seconds}s"
+        });
+        return outcome == WaitOutcome.NotInterrupted ? 1 : 0;
+    }
+
+    internal sealed record SendKeysArgs(string? Target, bool Force, int Tail, string[] Keys, string? Error, int? Wait = null);
 
     // Options are only recognised before the keys; everything after the first non-option (or `--`) is typed verbatim.
     internal static SendKeysArgs ParseSendKeys(string[] args)
     {
-        const string usage = "Usage: hitch send-keys -t <session-id> [--force] [--tail N] [--] <text-or-keys...>";
+        const string usage = "Usage: hitch send-keys -t <session-id> [--wait SECONDS] [--force] [--tail N] [--] <text-or-keys...>";
         string? target = null;
         var force = false;
-        var tail = 20;
+        int? tail = null, wait = null;
         var index = 0;
         for (; index < args.Length; index++)
         {
             var arg = args[index];
             if (arg == "--") { index++; break; }
-            if (arg is "-t" or "--target" or "--tail")
+            if (arg is "-t" or "--target" or "--tail" or "--wait")
             {
                 if (index + 1 >= args.Length)
-                    return new SendKeysArgs(null, false, tail, [], $"hitch: option '{arg}' needs a value. {usage}");
+                    return new SendKeysArgs(null, false, 0, [], $"hitch: option '{arg}' needs a value. {usage}");
                 var value = args[++index];
                 if (arg == "--tail")
                 {
                     if (!int.TryParse(value, out var count))
-                        return new SendKeysArgs(null, false, tail, [], $"hitch: --tail needs a number, got '{value}'.");
+                        return new SendKeysArgs(null, false, 0, [], $"hitch: --tail needs a number, got '{value}'.");
                     tail = Math.Clamp(count, 1, 1000);
+                }
+                else if (arg == "--wait")
+                {
+                    if (!int.TryParse(value, out var seconds) || seconds < 1)
+                        return new SendKeysArgs(null, false, 0, [], $"hitch: --wait needs a number of seconds, got '{value}'.");
+                    wait = Math.Min(seconds, 3600);
                 }
                 else target = value;
             }
             else if (arg.Equals("--force", StringComparison.OrdinalIgnoreCase)) force = true;
             else if (arg.StartsWith("--", StringComparison.Ordinal))
-                return new SendKeysArgs(null, false, tail, [], $"hitch: unknown option '{arg}'. Options go before the keys. {usage}");
+                return new SendKeysArgs(null, false, 0, [], $"hitch: unknown option '{arg}'. Options go before the keys. {usage}");
             else break;
         }
         return target is null
-            ? new SendKeysArgs(null, force, tail, [], usage)
-            : new SendKeysArgs(target, force, tail, args[index..], null);
+            ? new SendKeysArgs(null, force, 0, [], usage)
+            : new SendKeysArgs(target, force, tail ?? (wait is null ? 20 : 100), args[index..], null, wait);
     }
 
     // For context/capture: --tail and -t/--target consume their values so a value is never taken as the session ID.
@@ -383,7 +417,7 @@ internal static class Program
         Console.WriteLine("  hitch status [SESSION-ID]       Show session state (list if ambiguous)");
         Console.WriteLine("  hitch context [SESSION-ID]      Show current directory, process state, and recent output");
         Console.WriteLine("  hitch capture -t SESSION-ID     Print recent transcript output");
-        Console.WriteLine("  hitch send-keys -t ID [--force] [--tail N] KEYS  Send text or keys to a managed shell");
+        Console.WriteLine("  hitch send-keys -t ID [--wait SECONDS] [--force] [--tail N] KEYS  Send text or keys; --wait prints the new output");
         Console.WriteLine("  hitch kill SESSION-ID           End a managed shell session");
         Console.WriteLine("  hitch setup [--yes]             Install shell integration (PowerShell/CMD on Windows, Bash/Zsh on Linux and macOS)");
         Console.WriteLine("  hitch setup skill               Install the agent skill for Claude Code, Codex and OpenCode");

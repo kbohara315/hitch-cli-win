@@ -46,11 +46,22 @@ public sealed class CliArgumentTests
     }
 
     [Fact]
-    public void SendKeysRejectsUnknownLeadingOptionNamingIt()
+    public void SendKeysRejectsWaitWithoutANumber()
     {
-        var parsed = Program.ParseSendKeys(["-t", "1", "--wait", "finish", "npm test", "Enter"]);
+        var parsed = Program.ParseSendKeys(["-t", "1", "--wait", "npm test", "Enter"]);
         Assert.Contains("--wait", parsed.Error, StringComparison.Ordinal);
         Assert.Empty(parsed.Keys);
+    }
+
+    [Fact]
+    public void SendKeysRejectsUnknownOptionsAndParsesWait()
+    {
+        Assert.Contains("--until", Program.ParseSendKeys(["-t", "1", "--until", "x"]).Error, StringComparison.Ordinal);
+        var parsed = Program.ParseSendKeys(["-t", "1", "--wait", "60", "npm test", "Enter"]);
+        Assert.Equal((60, 100), (parsed.Wait, parsed.Tail)); // waiting shows more by default
+        Assert.Equal(["npm test", "Enter"], parsed.Keys);
+        Assert.Equal(5, Program.ParseSendKeys(["-t", "1", "--tail", "5", "--wait", "60", "x"]).Tail);
+        Assert.NotNull(Program.ParseSendKeys(["-t", "1", "--wait", "0", "x"]).Error);
     }
 
     [Fact]

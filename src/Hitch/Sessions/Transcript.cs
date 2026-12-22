@@ -48,13 +48,40 @@ internal sealed class Transcript(int capacity = 1024 * 1024)
         lock (_gate) _mark = _total;
     }
 
+    /// <summary>Bytes received so far. Pass it to TailSince to read only what came later.</summary>
+    public long Position { get { lock (_gate) return _total; } }
+
+    /// <summary>The visible text after the last newline, or null. A program that asks a question leaves one.</summary>
+    public string? UnfinishedLine
+    {
+        get
+        {
+            Span<byte> end = stackalloc byte[512];
+            lock (_gate)
+            {
+                end = end[..(int)Math.Min(end.Length, Math.Min(_total, _buf.Length))];
+                for (var i = 0; i < end.Length; i++) end[i] = _buf[(int)((_total - end.Length + i) % _buf.Length)];
+            }
+            var text = TerminalText.Tail(end[(end.LastIndexOf((byte)'\n') + 1)..], 1, out _).Trim();
+            return text.Length > 0 ? text : null;
+        }
+    }
+
     /// <summary>Last rendered non-empty lines, joined with Environment.NewLine. lines is clamped to 1..1000.</summary>
-    public string Tail(int lines) => Render(lines, commandOnly: false);
+    public string Tail(int lines) => Render(lines, null);
 
     /// <summary>Like Tail, but only output since the last MarkCommandStart.</summary>
-    public string CommandTail(int lines) => Render(lines, commandOnly: true);
+    public string CommandTail(int lines)
+    {
+        long mark;
+        lock (_gate) mark = _mark;
+        return Render(lines, mark);
+    }
 
-    private string Render(int lines, bool commandOnly)
+    /// <summary>Like Tail, but only output after a Position.</summary>
+    public string TailSince(int lines, long position) => Render(lines, position);
+
+    private string Render(int lines, long? from)
     {
         lines = Math.Clamp(lines, 1, 1000);
         for (var window = 64L * 1024; ; window *= 2)
@@ -67,10 +94,10 @@ internal sealed class Transcript(int capacity = 1024 * 1024)
             lock (_gate)
             {
                 var oldest = _total - Math.Min(_total, _buf.Length);
-                var low = commandOnly ? Math.Max(_mark, oldest) : oldest;
+                var low = Math.Clamp(from ?? oldest, oldest, _total);
                 var start = Math.Max(low, _total - window);
                 covered = start == low;
-                lineStart = start == 0 || (commandOnly && start == _mark) || (start > oldest && _buf[(int)((start - 1) % _buf.Length)] == (byte)'\n');
+                lineStart = start == 0 || start == from || (start > oldest && _buf[(int)((start - 1) % _buf.Length)] == (byte)'\n');
                 length = (int)(_total - start);
                 pooled = length <= PoolLimit;
                 copy = pooled ? ArrayPool<byte>.Shared.Rent(length) : GC.AllocateUninitializedArray<byte>(length);

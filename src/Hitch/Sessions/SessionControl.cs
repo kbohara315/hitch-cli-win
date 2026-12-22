@@ -22,13 +22,15 @@ internal sealed class SessionControl(string sessionId, ActivityMonitor activity,
                 {
                     var state = activity.Snapshot();
                     return Reply(new PipeResponse(true, SessionId: sessionId, WorkingDirectory: state.WorkingDirectory,
-                        CommandRunning: state.CommandRunning, Message: state.ActiveCommand));
+                        CommandRunning: state.CommandRunning, Message: state.ActiveCommand,
+                        Position: transcript.Position, UnfinishedLine: transcript.UnfinishedLine, Guessed: state.Guessed));
                 }
 
             case "capture":
                 {
                     var state = activity.Snapshot();
-                    return Reply(Fit(transcript.Tail(request.Tail ?? DefaultTail), recent =>
+                    var lines = request.Tail ?? DefaultTail;
+                    return Reply(Fit(request.Since is { } since ? transcript.TailSince(lines, since) : transcript.Tail(lines), recent =>
                         new PipeResponse(true, SessionId: sessionId, Output: recent,
                             WorkingDirectory: state.WorkingDirectory, CommandRunning: state.CommandRunning)));
                 }
@@ -67,6 +69,7 @@ internal sealed class SessionControl(string sessionId, ActivityMonitor activity,
             return new PipeResponse(false, "Keys must not contain null.");
 
         var encoded = KeyEncoder.Encode(keys);
+        long position;
         // One agent at a time: the idle check and the send are a unit, so a second sender sees the first one's command as running.
         lock (_inputGate)
         {
@@ -76,10 +79,11 @@ internal sealed class SessionControl(string sessionId, ActivityMonitor activity,
                 return new PipeResponse(false, "A foreground process is running. Use --force to send text anyway.",
                     SessionId: sessionId, WorkingDirectory: state.WorkingDirectory, CommandRunning: true);
 
+            position = transcript.Position;
             activity.InputSent(encoded);
             writeInput(encoded);
         }
-        return new PipeResponse(true, "Input sent.", SessionId: sessionId);
+        return new PipeResponse(true, "Input sent.", SessionId: sessionId, Position: position);
     }
 
     /// <summary>Drops the oldest whole lines of <paramref name="recent"/> until the response fits one frame.</summary>

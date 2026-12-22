@@ -94,8 +94,8 @@ internal sealed class SessionHost(SessionStore store, Func<ShellLaunch, IManaged
             {
                 var bytes = buffer.AsSpan(0, read);
                 shell.WriteDisplay(bytes);
+                transcript.Append(bytes); // first: whoever sees the prompt must also find the output before it
                 activity.OutputReceived(bytes);
-                transcript.Append(bytes);
                 _lastOutputByte = bytes[^1];
             }
         }

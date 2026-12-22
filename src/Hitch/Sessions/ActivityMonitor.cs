@@ -2,7 +2,7 @@ using Hitch.Terminals;
 
 namespace Hitch.Sessions;
 
-internal readonly record struct ActivitySnapshot(bool CommandRunning, string? ActiveCommand, string WorkingDirectory);
+internal readonly record struct ActivitySnapshot(bool CommandRunning, string? ActiveCommand, string WorkingDirectory, bool Guessed = false);
 
 /// <summary>Sole owner of "is a command running, and where". Fed by the byte streams, computed on demand. Thread-safe.</summary>
 internal sealed class ActivityMonitor(string workingDirectory, Func<Foreground> foreground, Transcript transcript, TimeProvider? clock = null)
@@ -33,7 +33,7 @@ internal sealed class ActivityMonitor(string workingDirectory, Func<Foreground> 
         if (!wasRunning) transcript.MarkCommandStart();
     }
 
-    /// <summary>Call for each output chunk, before Transcript.Append.</summary>
+    /// <summary>Call for each output chunk, after Transcript.Append.</summary>
     public void OutputReceived(ReadOnlySpan<byte> bytes)
     {
         if (_carryLength == 0)
@@ -57,7 +57,7 @@ internal sealed class ActivityMonitor(string workingDirectory, Func<Foreground> 
         cwd = f.WorkingDirectory ?? cwd;
         if (f.Command != null) return new(true, f.Command, cwd);
         if (!pending) return new(false, null, cwd);
-        if (f.Authoritative && !hooked && _clock.GetElapsedTime(submitted) >= NoHookGrace) return new(false, null, cwd);
+        if (f.Authoritative && !hooked && _clock.GetElapsedTime(submitted) >= NoHookGrace) return new(false, null, cwd, Guessed: true);
         return new(true, hooked ? "shell command" : "shell input", cwd);
     }
 

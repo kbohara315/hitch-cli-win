@@ -38,7 +38,7 @@ public sealed class ActivityMonitorTests : IDisposable
         _clock.Ms = 799;
         Assert.True(m.Snapshot().CommandRunning);
         _clock.Ms = 800;
-        Assert.Equal(new ActivitySnapshot(false, null, "/init"), m.Snapshot());
+        Assert.Equal(new ActivitySnapshot(false, null, "/init", Guessed: true), m.Snapshot());
         _fg = new(null, null, false); // not authoritative: never idle by grace
         Assert.True(Monitor().Snapshot().CommandRunning);
     }
