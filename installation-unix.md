@@ -1,6 +1,6 @@
 # Install Hitch on Linux and macOS
 
-Supported platforms: Linux x64 and arm64 with glibc 2.35 or newer (releases are built on Ubuntu 22.04; e.g. Ubuntu 22.04+, Debian 12+), and macOS on Apple silicon (arm64) or Intel (x64). macOS support is built and tested only in CI; it has not been tried by hand on a Mac, so please report problems.
+Supported platforms: Linux x64 and arm64 with glibc 2.35 or newer (releases are built on Ubuntu 22.04; e.g. Ubuntu 22.04+, Debian 12+), and macOS on Apple silicon (arm64) or Intel (x64). macOS support is experimental: pull requests do not test it (only release builds do) and it has not been tried by hand on a Mac, so please report problems.
 
 Install `bash`, `tar` and `curl`; checksums use `sha256sum` or `shasum -a 256`, whichever exists. No administrator privileges, .NET runtime, or ICU libraries are needed: the release is a single Native AOT executable with invariant globalization.
 

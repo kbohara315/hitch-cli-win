@@ -8,7 +8,7 @@ Hitch launches a managed shell in a PTY, mirrors its input/output to the invokin
 
 - Windows 10 version 1809 (build 17763) or newer, x64
 - Linux x64 or arm64 with glibc 2.35 or newer (releases are built on Ubuntu 22.04)
-- macOS arm64 or x64. macOS is built and tested only in CI; it has not been tested by hand on a Mac.
+- macOS arm64 or x64. macOS is experimental: only release builds test it, and it has not been tried by hand on a Mac.
 - .NET 10 SDK to build
 
 See [installation-unix.md](installation-unix.md) for Linux and macOS installation and setup, and [installation.md](installation.md) for Windows.
