@@ -9,7 +9,7 @@ namespace Hitch.Tests;
 
 public sealed class SessionHostTests : IDisposable
 {
-    private readonly string _root = Path.Combine(Path.GetTempPath(), "hitch-host-" + Guid.NewGuid().ToString("N"));
+    private readonly string _root = Path.Combine(Path.GetTempPath(), "hh-" + Guid.NewGuid().ToString("N")[..8]); // short: macOS limits socket paths to 103 bytes
     private readonly FakeTerminal _terminal = new();
     private static readonly string Shell = OperatingSystem.IsWindows() ? "cmd.exe" : "sh";
 

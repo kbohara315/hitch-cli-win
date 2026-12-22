@@ -96,9 +96,16 @@ internal sealed unsafe class UnixTerminal : IManagedTerminal
         bool attrInit = false, faInit = false;
         try
         {
-            var argv = new nint[launch.Arguments.Length + 2];
-            argv[0] = Dup(launch.Executable);
-            for (int i = 0; i < launch.Arguments.Length; i++) argv[i + 1] = Dup(launch.Arguments[i]);
+            string[] command = [launch.Executable, .. launch.Arguments];
+            if (IsMac)
+            {
+                // macOS runs the open below before the new session exists, so it yields no controlling terminal and
+                // Ctrl+C would reach nobody. sh opens the pty again as session leader, then becomes the shell.
+                if (!File.Exists(launch.Executable)) throw new IOException($"Cannot start '{launch.Executable}': no such file.");
+                command = ["/bin/sh", "-c", "exec \"$@\" <>\"$0\"", Marshal.PtrToStringUTF8((nint)slavePath)!, .. command];
+            }
+            var argv = new nint[command.Length + 1];
+            for (int i = 0; i < command.Length; i++) argv[i] = Dup(command[i]);
             var envp = new nint[env.Count + 1];
             int n = 0;
             foreach (var (k, v) in env) envp[n++] = Dup(k + "=" + v);
@@ -112,7 +119,7 @@ internal sealed unsafe class UnixTerminal : IManagedTerminal
             posix_spawnattr_setflags(attr, (short)(SpawnSetSid + SpawnSetSigDef + SpawnSetSigMask + (IsMac ? SpawnCloexecDefault : 0)));
 
             posix_spawn_file_actions_init(fa); faInit = true;
-            // No O_NOCTTY: as the new session leader, this open makes the slave the controlling terminal.
+            // No O_NOCTTY: on Linux, as the new session leader, this open makes the slave the controlling terminal.
             posix_spawn_file_actions_addopen(fa, 0, slavePath, O_RDWR, 0);
             posix_spawn_file_actions_adddup2(fa, 0, 1);
             posix_spawn_file_actions_adddup2(fa, 0, 2);

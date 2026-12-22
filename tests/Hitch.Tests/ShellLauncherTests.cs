@@ -63,7 +63,7 @@ public sealed class ShellLauncherTests : IDisposable
         using var process = System.Diagnostics.Process.Start(start)!;
         var output = await process.StandardOutput.ReadToEndAsync();
         await process.WaitForExitAsync();
-        Assert.Contains("\u001b]7;file://localhost" + weird.Replace("%", "%25") + "\a", output, StringComparison.Ordinal);
+        Assert.Contains("\u001b]7;file://localhost" + (weird.StartsWith("/var/", StringComparison.Ordinal) && OperatingSystem.IsMacOS() ? "/private" : "") + weird.Replace("%", "%25") + "\a", output, StringComparison.Ordinal);
         Assert.Equal(1, output.Split("#7").Length - 1);
     }
 }
