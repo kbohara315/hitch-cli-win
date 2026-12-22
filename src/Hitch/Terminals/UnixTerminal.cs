@@ -102,7 +102,8 @@ internal sealed unsafe class UnixTerminal : IManagedTerminal
                 // macOS runs the open below before the new session exists, so it yields no controlling terminal and
                 // Ctrl+C would reach nobody. sh opens the pty again as session leader, then becomes the shell.
                 if (!File.Exists(launch.Executable)) throw new IOException($"Cannot start '{launch.Executable}': no such file.");
-                command = ["/bin/sh", "-c", "exec \"$@\" <>\"$0\"", Marshal.PtrToStringUTF8((nint)slavePath)!, .. command];
+                command = ["/bin/sh", "-c", "exec \"$@\" <>\"$0\"", Marshal.PtrToStringUTF8((nint)slavePath)!,
+                    "/usr/bin/env", .. env.Where(e => e.Key is "PS1" or "PS2").Select(e => $"{e.Key}={e.Value}"), .. command]; // a non-interactive sh unsets these
             }
             var argv = new nint[command.Length + 1];
             for (int i = 0; i < command.Length; i++) argv[i] = Dup(command[i]);
