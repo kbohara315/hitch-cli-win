@@ -168,12 +168,75 @@ public sealed class UserInputTrackerTests
     }
 
     [Fact]
-    public void CtrlVFollowedByEnterStillCountsAsSubmitted()
+    public void CtrlVConsumesNextEnterBeforeNormalEnter()
     {
         var tracker = new UserInputTracker();
 
-        Assert.True(tracker.Process("\x16\r"u8, false));
+        Assert.False(tracker.Process("\x16\r"u8, false));
+        Assert.True(tracker.Pending);
+        Assert.True(tracker.Process("\r"u8, false));
         Assert.False(tracker.Pending);
+    }
+
+    [Fact]
+    public void QuotedInsertMakesTheNextRawControlKeyUnableToUnlockOrSubmit()
+    {
+        var tracker = new UserInputTracker();
+        tracker.Process("\x16"u8, false); // Ctrl+V
+
+        Assert.False(tracker.Process("\x03"u8, false));
+        Assert.True(tracker.Pending);
+        Assert.False(tracker.Process("\x03"u8, false));
+        Assert.False(tracker.Pending);
+
+        tracker.Process("\x11"u8, false); // Ctrl+Q
+        Assert.False(tracker.Process("\r"u8, false));
+        Assert.True(tracker.Pending);
+        Assert.True(tracker.Process("\r"u8, false));
+        Assert.False(tracker.Pending);
+    }
+
+    [Fact]
+    public void QuotedInsertWorksAcrossModifiedKeyEncodings()
+    {
+        var tracker = new UserInputTracker();
+        tracker.Process("\x1b[118;5u"u8, false); // kitty Ctrl+V
+
+        Assert.False(tracker.Process("\x1b[99;5u"u8, false));
+        Assert.True(tracker.Pending);
+        Assert.False(tracker.Process("\x1b[99;5u"u8, false));
+        Assert.False(tracker.Pending);
+
+        tracker.Process("\x1b[113;5u"u8, false); // kitty Ctrl+Q
+        Assert.False(tracker.Process("\x1b[13;1u"u8, false));
+        Assert.True(tracker.Pending);
+        Assert.True(tracker.Process("\x1b[13;1u"u8, false));
+        Assert.False(tracker.Pending);
+    }
+
+    [Fact]
+    public void TerminalRepliesDoNotConsumeQuotedInsertAndClearResetsIt()
+    {
+        var tracker = new UserInputTracker();
+        tracker.Process("\x16"u8, false);
+        tracker.Process("\x1b[13;28R"u8, false);
+        Assert.False(tracker.Process("\x03"u8, false));
+        Assert.True(tracker.Pending);
+        Assert.False(tracker.Process("\x03"u8, false));
+
+        tracker.Process("\x16"u8, false);
+        tracker.Process("\x1b]0;title\x07"u8, false);
+        Assert.False(tracker.Process("\x03"u8, false));
+        Assert.True(tracker.Pending);
+        Assert.False(tracker.Process("\x03"u8, false));
+
+        tracker.Process("\x16"u8, false);
+        tracker.Clear();
+        Assert.True(tracker.Process("\r"u8, false));
+
+        tracker.Process("\x16"u8, false);
+        tracker.Process("program"u8, true);
+        Assert.True(tracker.Process("\r"u8, false));
     }
 
     [Fact]

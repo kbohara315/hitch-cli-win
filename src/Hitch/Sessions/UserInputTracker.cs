@@ -14,6 +14,7 @@ internal sealed class UserInputTracker
     private bool _win32Paste;
     private bool _pending;
     private bool _escapeSplit;
+    private bool _quoteNext;
 
     public bool Pending => _pending;
     public void Clear()
@@ -23,6 +24,7 @@ internal sealed class UserInputTracker
         _csi.Clear();
         _win32Csi.Clear();
         _paste = _win32Paste = _escapeSplit = false;
+        _quoteNext = false;
     }
 
     /// <returns>True when this input submits a command line.</returns>
@@ -36,6 +38,7 @@ internal sealed class UserInputTracker
             _win32Csi.Clear();
             _paste = _escapeSplit = false;
             _win32Paste = false;
+            _quoteNext = false;
             return false;
         }
         var submitted = false;
@@ -98,6 +101,7 @@ internal sealed class UserInputTracker
                 _ => State.Ground
             };
             csi.Clear();
+            if (state == State.Ground && track && ConsumeQuoted()) return;
             if (state == State.Ground && !IsHarmlessAltKey(b))
             {
                 if (track) _pending = true;
@@ -106,6 +110,7 @@ internal sealed class UserInputTracker
         }
         if (state == State.Ss3)
         {
+            if (track && ConsumeQuoted()) { state = State.Ground; return; }
             if (track && (b is (byte)'A' or (byte)'B' or (byte)'P' or (byte)'Q' or (byte)'R' or (byte)'S')) _pending = true;
             state = State.Ground;
             return;
@@ -125,6 +130,7 @@ internal sealed class UserInputTracker
         if (b == 0x1b) { state = State.Escape; return; }
         if (paste)
         {
+            if (track && ConsumeQuoted()) return;
             if (track && b is not (byte)'\r' and not (byte)'\n') _pending = true;
             return;
         }
@@ -133,6 +139,13 @@ internal sealed class UserInputTracker
 
     private void TrackCharacter(int character, bool track, ref bool submitted)
     {
+        if (track && ConsumeQuoted()) return;
+        if (track && (character is 17 or 22))
+        {
+            _quoteNext = true;
+            _pending = true;
+            return;
+        }
         if (character == 3) _pending = false; // Ctrl+C
         else if (track && character == 15)
         {
@@ -168,7 +181,12 @@ internal sealed class UserInputTracker
         {
             var parts = sequence.Split(';');
             if (!down) return false;
-            if (character != 0 && _win32State == State.Ground && !_win32Paste
+            if (track && _quoteNext && _win32State == State.Ground && !_win32Paste && character != 0x1b)
+            {
+                ConsumeQuoted();
+                return false;
+            }
+            if (character != 0 && character != 0x1b && _win32State == State.Ground && !_win32Paste
                 && int.TryParse(parts[4], out var controlState))
             {
                 var modifiers = controlState & 0x1f;
@@ -197,17 +215,20 @@ internal sealed class UserInputTracker
         var parameters = sequence.Split(';');
         if (final == (byte)'u' && parameters[0].Contains(':'))
         {
+            if (track && ConsumeQuoted()) return false;
             if (track) _pending = true;
             return false;
         }
         if (final == (byte)'~' && int.TryParse(parameters[0], out var functionKey)
             && functionKey is >= 11 and <= 24)
         {
+            if (track && ConsumeQuoted()) return false;
             if (track) _pending = true;
             return false;
         }
         if ((final is (byte)'~' or (byte)'u') && TryModifiedKey(parameters, final, out var code, out var modifier))
         {
+            if (track && ConsumeQuoted()) return false;
             if (final == (byte)'u' && code is >= 57364 and <= 57387)
             {
                 if (track) _pending = true;
@@ -229,14 +250,28 @@ internal sealed class UserInputTracker
         }
         if (sequence.Length == 0 && (final is (byte)'P' or (byte)'Q' or (byte)'S'))
         {
+            if (track && ConsumeQuoted()) return false;
             if (track) _pending = true;
             return false;
         }
-        if (track && final == (byte)'~' && (sequence is "5" or "6")) { _pending = true; return false; }
+        if (track && final == (byte)'~' && (sequence is "5" or "6"))
+        {
+            if (ConsumeQuoted()) return false;
+            _pending = true;
+            return false;
+        }
         // Cursor reports, focus, DA, and pure cursor movement are terminal replies or navigation.
-        if (final is (byte)'R' or (byte)'I' or (byte)'O' or (byte)'c'
-            || (final is (byte)'C' or (byte)'D' or (byte)'H' or (byte)'F')) return false;
-        if (final is (byte)'A' or (byte)'B') { if (track) _pending = true; return false; }
+        if (final is (byte)'R' or (byte)'I' or (byte)'O' or (byte)'c') return false;
+        if (final is (byte)'C' or (byte)'D' or (byte)'H' or (byte)'F')
+        {
+            if (track) ConsumeQuoted();
+            return false;
+        }
+        if (final is (byte)'A' or (byte)'B')
+        {
+            if (track && !ConsumeQuoted()) _pending = true;
+            return false;
+        }
         return false;
     }
 
@@ -268,6 +303,14 @@ internal sealed class UserInputTracker
     }
 
     private static bool IsHarmlessAltKey(int code) => code is 8 or 127 or 98 or 100 or 102 or 57347;
+
+    private bool ConsumeQuoted()
+    {
+        if (!_quoteNext) return false;
+        _quoteNext = false;
+        _pending = true;
+        return true;
+    }
 
     private static bool TryModifiedKey(string[] parameters, byte final, out int code, out int modifier)
     {
