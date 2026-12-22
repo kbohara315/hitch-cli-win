@@ -9,14 +9,16 @@ public sealed record ManagedShell(string Executable, string Arguments)
     {
         if (OperatingSystem.IsLinux())
         {
-            var linuxCandidate = requested ?? Environment.GetEnvironmentVariable("HITCH_SHELL") ?? "bash";
+            var loginShell = Environment.GetEnvironmentVariable("SHELL");
+            var linuxCandidate = requested ?? Environment.GetEnvironmentVariable("HITCH_SHELL")
+                                 ?? (File.Exists(loginShell) ? loginShell : "bash");
             var linuxExecutable = ResolveExecutable(linuxCandidate);
             var linuxShellName = Path.GetFileName(linuxExecutable);
             var linuxArguments = linuxShellName switch
             {
                 "bash" => "--noprofile -i",
-                "zsh" => "-f -i",
-                "fish" => "--no-config -i",
+                "zsh" => "-i",
+                "fish" => "-i",
                 _ => "-i"
             };
             return new ManagedShell(linuxExecutable, linuxArguments);

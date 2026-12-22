@@ -129,13 +129,8 @@ public sealed class SessionStore
 
     public SessionRecord? Find(string id)
     {
-        var sessions = ListLive();
-        var exact = sessions.FirstOrDefault(record => record.Id.Equals(id, StringComparison.OrdinalIgnoreCase));
-        if (exact is not null)
-            return exact;
-
-        var matches = sessions.Where(record => record.Id.StartsWith(id, StringComparison.OrdinalIgnoreCase)).ToArray();
-        return matches.Length == 1 ? matches[0] : null;
+        // Exact only: IDs are small integers, so a prefix match would hit another session (1 -> 10).
+        return ListLive().FirstOrDefault(record => record.Id.Equals(id, StringComparison.OrdinalIgnoreCase));
     }
 
     public void Delete(string id) => TryDeleteDirectory(SessionDirectory(id));

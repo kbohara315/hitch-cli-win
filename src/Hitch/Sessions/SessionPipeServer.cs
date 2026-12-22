@@ -159,13 +159,12 @@ public sealed class SessionPipeServer
             case "context":
             case "capture":
                 {
-                    var raw = await _outputLog.ReadTextAsync(cancellationToken);
-                    var output = TerminalTextRenderer.Tail(raw, request.Tail ?? 80);
+                    var output = await _outputLog.TailAsync(request.Tail ?? 80, cancellationToken);
                     if (request.Action.Equals("context", StringComparison.OrdinalIgnoreCase))
                     {
                         var running = state.CommandRunning ? $"running: {state.ActiveCommand}" : "idle";
                         var activeOutput = state.CommandRunning
-                            ? TerminalTextRenderer.Tail(await _activeOutputLog.ReadTextAsync(cancellationToken), 5)
+                            ? await _activeOutputLog.TailAsync(5, cancellationToken)
                             : string.Empty;
                         output = $"session: {_sessionId}{Environment.NewLine}cwd: {state.CurrentDirectory}{Environment.NewLine}command: {running}"
                                  + (activeOutput.Length > 0 ? $"{Environment.NewLine}--- active output ---{Environment.NewLine}{activeOutput}" : string.Empty)

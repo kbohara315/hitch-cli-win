@@ -1,12 +1,10 @@
-using System.Diagnostics;
-using System.ComponentModel;
 using System.Runtime.InteropServices;
 
 namespace Hitch.Native;
 
 internal sealed class LinuxTerminalModeScope : IDisposable
 {
-    private readonly string? _savedMode;
+    private readonly byte[]? _savedMode;
     private readonly PosixSignalRegistration? _term;
     private readonly PosixSignalRegistration? _hangup;
     private bool _disposed;
@@ -15,8 +13,12 @@ internal sealed class LinuxTerminalModeScope : IDisposable
     {
         if (!Console.IsInputRedirected && !Console.IsOutputRedirected)
         {
-            _savedMode = RunStty("-g");
-            _ = RunStty("raw -echo");
+            var saved = new byte[TermiosBufferSize];
+            if (tcgetattr(0, saved) != 0) return;
+            _savedMode = saved;
+            var raw = (byte[])saved.Clone();
+            cfmakeraw(raw);
+            _ = tcsetattr(0, 0, raw);
             _term = PosixSignalRegistration.Create(PosixSignal.SIGTERM, _ => Restore());
             _hangup = PosixSignalRegistration.Create(PosixSignal.SIGHUP, _ => Restore());
         }
@@ -26,34 +28,9 @@ internal sealed class LinuxTerminalModeScope : IDisposable
 
     public static (short Columns, short Rows) GetSize()
     {
-        if (Console.IsOutputRedirected) return (120, 30);
-        try
-        {
-            var value = RunStty("size").Split(' ', StringSplitOptions.RemoveEmptyEntries);
-            return value.Length == 2 && short.TryParse(value[1], out var columns) && short.TryParse(value[0], out var rows)
-                ? ((short)Math.Max(1, (int)columns), (short)Math.Max(1, (int)rows)) : ((short)120, (short)30);
-        }
-        catch (InvalidOperationException) { return (120, 30); }
-    }
-
-    private static string RunStty(string arguments)
-    {
-        var info = new ProcessStartInfo("stty", arguments) { UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true };
-        Process process;
-        try { process = Process.Start(info) ?? throw new InvalidOperationException("Could not start stty to configure the terminal."); }
-        catch (Win32Exception exception)
-        {
-            throw new InvalidOperationException("Hitch requires the 'stty' utility (provided by coreutils) to manage terminal mode safely.", exception);
-        }
-        using (process)
-        {
-        var output = process.StandardOutput.ReadToEnd();
-        var error = process.StandardError.ReadToEnd();
-        process.WaitForExit();
-        if (process.ExitCode != 0)
-            throw new InvalidOperationException($"Could not configure the terminal with stty: {error.Trim()}");
-        return output.Trim();
-        }
+        var size = new ushort[4]; // struct winsize: rows, cols, xpixel, ypixel
+        return !Console.IsOutputRedirected && ioctl(1, TiocGwinsz, size) == 0 && size[0] > 0 && size[1] > 0
+            ? ((short)size[1], (short)size[0]) : ((short)120, (short)30);
     }
 
     private void Restore()
@@ -61,9 +38,7 @@ internal sealed class LinuxTerminalModeScope : IDisposable
         if (_disposed) return;
         _disposed = true;
         if (_savedMode is not null)
-        {
-            try { _ = RunStty(_savedMode); } catch (InvalidOperationException) { }
-        }
+            _ = tcsetattr(0, 0, _savedMode);
     }
 
     public void Dispose()
@@ -72,4 +47,12 @@ internal sealed class LinuxTerminalModeScope : IDisposable
         _term?.Dispose();
         _hangup?.Dispose();
     }
+
+    private const nuint TiocGwinsz = 0x5413;
+    private const int TermiosBufferSize = 128; // struct termios is 60 bytes on glibc; leave headroom for other libcs
+
+    [DllImport("libc")] private static extern int tcgetattr(int fd, byte[] termios);
+    [DllImport("libc")] private static extern int tcsetattr(int fd, int actions, byte[] termios);
+    [DllImport("libc")] private static extern void cfmakeraw(byte[] termios);
+    [DllImport("libc")] private static extern int ioctl(int fd, nuint request, ushort[] size);
 }

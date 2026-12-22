@@ -15,9 +15,9 @@ Use Hitch when the user wants to share shell work or when inspecting an existing
 
 ## Workflow
 
-1. Run `hitch status` to list live shared sessions. Run `hitch context` to inspect their current directories, process state, and recent output; use `hitch context <Session ID>` to focus on one.
+1. Run `hitch status` to list live shared sessions. Run `hitch context` to inspect their current directories, process state, and recent output; use `hitch context <Session ID>` to focus on one. `--tail N` sets how many output lines are shown.
 2. Use a shared session only when the user wants that work visible or it is already running there. Check its context before sending input so you do not duplicate a server, build, test, tunnel, or other foreground process.
-3. At a shell prompt, send a command with `hitch send-keys -t <Session ID> <text-or-keys...> Enter`. Examples:
+3. At a shell prompt, send a command with `hitch send-keys -t <Session ID> <text-or-keys...> Enter`. Options (`--force`, `--tail N`) must come before the keys; everything after the first non-option is typed verbatim, and an unknown `--option` is rejected without sending anything. Examples:
 
    ```powershell
    hitch send-keys -t 2 "Get-Location" Enter
@@ -28,7 +28,7 @@ Use Hitch when the user wants to share shell work or when inspecting an existing
    hitch send-keys -t 3 "echo ready" Enter
    ```
 
-4. Inspect new output with `hitch capture -t <Session ID> --tail 80` or `hitch context <Session ID>`. Prefer these over repeatedly resending a command. Hitch has no `--wait` option; after starting long work, allow it to run, then inspect it.
+4. Inspect new output with `hitch capture -t <Session ID> --tail 80` or `hitch context <Session ID>`. Prefer these over repeatedly resending a command. Hitch has no `--wait` option (it is rejected); after starting long work, allow it to run, then inspect it.
 5. Stop only the intended shared session. Run `hitch off` inside its managed shell, or `hitch kill <Session ID>` from outside when the user asks to end that session.
 
 ## Input and safety

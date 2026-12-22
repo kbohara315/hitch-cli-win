@@ -287,7 +287,7 @@ public sealed class SessionBehaviorTests
             await log.AppendAsync(Encoding.UTF8.GetBytes("1234\n"));
             await log.AppendAsync(Encoding.UTF8.GetBytes("5678\n"));
 
-            Assert.Equal("5678\n", await log.ReadTextAsync());
+            Assert.Equal("5678", await log.TailAsync(10));
             await log.DisposeAsync();
             Assert.Equal("5678\n", await File.ReadAllTextAsync(path));
         }

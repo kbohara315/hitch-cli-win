@@ -13,6 +13,8 @@ public static class ManagedShellPrompt
             if [[ -n "$HITCH_SESSION" ]]; then PS1="\\[\\e[32m\\]#$HITCH_SESSION\\[\\e[0m\\] $__hitch_base_ps1"; fi
         }
         PROMPT_COMMAND=__hitch_prompt_command
+        # An alias of the same name (upstream Hitch installs one) would make the definitions below a syntax error.
+        unalias hitch unhitch 2>/dev/null
         hitch() { "$HITCH_EXE" "$@"; }
         unhitch() { hitch off; }
         """;

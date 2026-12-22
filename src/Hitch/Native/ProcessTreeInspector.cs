@@ -2,6 +2,8 @@ using System.Runtime.InteropServices;
 
 namespace Hitch.Native;
 
+public readonly record struct LinuxForeground(int ShellProcessId, string? Command);
+
 public static class ProcessTreeInspector
 {
     private const uint SnapshotProcesses = 0x00000002;
@@ -80,58 +82,63 @@ public static class ProcessTreeInspector
         }
     }
 
-    private static int? GetLinuxParentProcessId(int processId)
+    private static int? GetLinuxParentProcessId(int processId) =>
+        ReadLinuxStat(processId) is { } fields && int.TryParse(fields[1], out var parent) ? parent : null;
+
+    /// <summary>Fields after the comm column of /proc/pid/stat (0 = state, 1 = ppid, 2 = pgrp, 5 = tpgid); null if the process is gone.</summary>
+    private static string[]? ReadLinuxStat(int processId)
     {
         try
         {
             var stat = File.ReadAllText($"/proc/{processId}/stat");
             var close = stat.LastIndexOf(')');
-            var fields = stat[(close + 2)..].Split(' ', StringSplitOptions.RemoveEmptyEntries);
-            return fields.Length > 1 && int.TryParse(fields[1], out var parent) ? parent : null;
+            var fields = close < 0 ? [] : stat[(close + 2)..].Split(' ', StringSplitOptions.RemoveEmptyEntries);
+            return fields.Length > 5 ? fields : null;
         }
         catch (IOException) { return null; }
         catch (UnauthorizedAccessException) { return null; }
     }
 
-    private static IReadOnlyList<string> GetLinuxDescendantNames(int rootProcessId)
+    private static int[] ReadLinuxChildren(int processId)
     {
         try
         {
-            var processes = new List<(int Pid, int Parent, string Name)>();
-            foreach (var directory in Directory.EnumerateDirectories("/proc"))
-            {
-                if (!int.TryParse(Path.GetFileName(directory), out var pid)) continue;
-                try
-                {
-                    var stat = File.ReadAllText(Path.Combine(directory, "stat"));
-                    var close = stat.LastIndexOf(')');
-                    if (close < 0) continue;
-                    var fields = stat[(close + 2)..].Split(' ', StringSplitOptions.RemoveEmptyEntries);
-                    if (fields.Length < 2 || !int.TryParse(fields[1], out var parent)) continue;
-                    var name = File.ReadAllText(Path.Combine(directory, "comm")).Trim();
-                    processes.Add((pid, parent, name));
-                }
-                catch (IOException) { }
-                catch (UnauthorizedAccessException) { }
-            }
-            var descendants = new HashSet<int> { rootProcessId };
-            var names = new List<string>();
-            bool changed;
-            do
-            {
-                changed = false;
-                foreach (var process in processes)
-                {
-                    if (descendants.Contains(process.Pid) || !descendants.Contains(process.Parent)) continue;
-                    descendants.Add(process.Pid);
-                    names.Add(process.Name);
-                    changed = true;
-                }
-            } while (changed);
-            return names;
+            return File.ReadAllText($"/proc/{processId}/task/{processId}/children")
+                .Split(' ', StringSplitOptions.RemoveEmptyEntries).Select(int.Parse).ToArray();
         }
-        catch (IOException) { return []; }
-        catch (UnauthorizedAccessException) { return []; }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or FormatException) { return []; }
+    }
+
+    private static string? ReadLinuxName(int processId)
+    {
+        try { return File.ReadAllText($"/proc/{processId}/comm").Trim(); }
+        catch (IOException) { return null; }
+        catch (UnauthorizedAccessException) { return null; }
+    }
+
+    /// <summary>
+    /// Compares the shell's process group with its terminal's foreground group; Command is null at the prompt.
+    /// Returns null when the state cannot be read (for example the process vanished mid-read).
+    /// </summary>
+    public static LinuxForeground? GetLinuxForeground(int helperProcessId)
+    {
+        if (ReadLinuxChildren(helperProcessId) is not [var shell, ..] || ReadLinuxStat(shell) is not { } fields)
+            return null;
+        if (fields[2] == fields[5])
+            return new LinuxForeground(shell, null);
+        return int.TryParse(fields[5], out var foreground) && foreground > 0 && ReadLinuxName(foreground) is { } name
+            ? new LinuxForeground(shell, name) : null;
+    }
+
+    private static List<string> GetLinuxDescendantNames(int rootProcessId)
+    {
+        var names = new List<string>();
+        foreach (var child in ReadLinuxChildren(rootProcessId))
+        {
+            if (ReadLinuxName(child) is { } name) names.Add(name);
+            names.AddRange(GetLinuxDescendantNames(child));
+        }
+        return names;
     }
 
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]

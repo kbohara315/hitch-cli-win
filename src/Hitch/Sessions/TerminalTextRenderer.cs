@@ -56,9 +56,8 @@ public static partial class TerminalTextRenderer
         }
     }
 
-    public static string Tail(string text, int limit)
-    {
-        var lines = Render(text).Split('\n', StringSplitOptions.RemoveEmptyEntries);
-        return string.Join(Environment.NewLine, lines.TakeLast(Math.Clamp(limit, 1, 1000)));
-    }
+    public static string[] Lines(string text) => Render(text).Split('\n', StringSplitOptions.RemoveEmptyEntries);
+
+    public static string Tail(string text, int limit) =>
+        string.Join(Environment.NewLine, Lines(text).TakeLast(Math.Clamp(limit, 1, 1000)));
 }

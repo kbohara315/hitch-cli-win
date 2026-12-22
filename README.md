@@ -1,11 +1,13 @@
 # Hitch
 
-A cross-platform C# implementation of Hitch’s shared-session model. Hitch launches a managed shell in a PTY, mirrors its input/output to the invoking terminal, and exposes same-user agent commands over local IPC. Windows uses ConPTY and an ACL-restricted named pipe; Linux x64 uses a `forkpty` helper, Bash, and a private Unix-domain socket.
+An independent C# implementation of Hitch's shared-session model, for Windows and Linux. The original project is [maxktz/hitch](https://github.com/maxktz/hitch) (MIT), which supports macOS and Linux but not Windows. This project is not affiliated with it.
+
+Hitch launches a managed shell in a PTY, mirrors its input/output to the invoking terminal, and exposes same-user agent commands over local IPC. Windows uses ConPTY and an ACL-restricted named pipe; Linux x64 uses a `forkpty` helper and a private Unix-domain socket.
 
 ## Requirements
 
 - Windows 10 version 1809 (build 17763) or newer
-- Linux x64 with Bash and `stty` (coreutils)
+- Linux x64 with glibc 2.35 or newer; Bash is needed for `hitch setup` integration, sessions follow `$SHELL` (Bash fallback)
 - .NET 10 SDK to build
 - Windows x64 and Linux x64 release targets
 
@@ -38,7 +40,7 @@ Publish the Linux x64 package on Linux (the helper is compiled during publish):
 dotnet publish src/Hitch/Hitch.csproj -c Release -r linux-x64 --self-contained true -p:PublishSingleFile=true -o artifacts/linux-x64
 ```
 
-The output includes `hitch` and its required `hitch-pty` sidecar. Build or publish this target on Linux; cross-publishing it from Windows is unsupported and fails with a build error rather than producing an incomplete package. Linux runtime support currently targets x64 and Bash; macOS, Linux ARM64, and other shells are outside this first release.
+The output includes `hitch` and its required `hitch-pty` sidecar. For the Native AOT build that releases ship (needs `clang` and `zlib1g-dev`), use `-p:PublishProfile=NativeAotLinux` instead of the `-r`/`--self-contained` options. Build or publish this target on Linux; cross-publishing it from Windows is unsupported and fails with a build error rather than producing an incomplete package. Linux runtime support currently targets x64; macOS and Linux ARM64 are outside this first release.
 
 Publish the Native AOT executable using the dedicated profile:
 
@@ -108,4 +110,4 @@ Session metadata and bounded transcripts are stored under `%LOCALAPPDATA%\Hitch\
 
 ## Platform support
 
-Windows sessions use PowerShell or Command Prompt inside ConPTY. Linux sessions use an interactive Bash child hosted by a small native `forkpty` helper; terminal resize, Ctrl-C, session stop, same-user IPC, cwd markers, and process-group cleanup are supported. Session metadata and sockets are private to the current user. macOS and Linux ARM64 are not supported yet.
+Windows sessions use PowerShell or Command Prompt inside ConPTY. Linux sessions use an interactive child shell (`$SHELL`, falling back to Bash) hosted by a small native `forkpty` helper; terminal resize, Ctrl-C, session stop, same-user IPC, cwd markers, and process-group cleanup are supported. Session metadata and sockets are private to the current user. macOS and Linux ARM64 are not supported yet.

@@ -7,9 +7,14 @@ public sealed class ShellIntegrationInstaller
     private readonly string _root;
     private readonly string _documentsDirectory;
     private readonly Action<string> _addUserPath;
+    private readonly Action _notifyEnvironmentChanged;
     private readonly HashSet<string> _addedUserPaths = new(StringComparer.OrdinalIgnoreCase);
 
-    public ShellIntegrationInstaller(string? root = null, string? documentsDirectory = null, Action<string>? addUserPath = null)
+    public ShellIntegrationInstaller(
+        string? root = null,
+        string? documentsDirectory = null,
+        Action<string>? addUserPath = null,
+        Action? notifyEnvironmentChanged = null)
     {
         _root = root ?? (OperatingSystem.IsLinux()
             ? Path.Combine(Environment.GetEnvironmentVariable("HOME") ?? throw new InvalidOperationException("HOME must be set for Hitch setup."), ".local", "share", "hitch")
@@ -18,6 +23,7 @@ public sealed class ShellIntegrationInstaller
             ? Environment.GetEnvironmentVariable("HOME") ?? string.Empty
             : Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments));
         _addUserPath = addUserPath ?? AddUserPath;
+        _notifyEnvironmentChanged = notifyEnvironmentChanged ?? BroadcastEnvironmentChanged;
     }
 
     public Task<bool> InstallAsync(string? executablePath = null, CancellationToken cancellationToken = default)
@@ -69,7 +75,10 @@ public sealed class ShellIntegrationInstaller
         var commandWrapper = Path.Combine(binDirectory, "hitch.cmd");
         await WriteIfChangedAsync(commandWrapper, CreateCommandWrapper(installedExecutable), cancellationToken);
         if (_addedUserPaths.Add(Path.GetFullPath(binDirectory)))
+        {
             _addUserPath(binDirectory);
+            _notifyEnvironmentChanged();
+        }
         Console.WriteLine("Shell integration installed. Restart open PowerShell/CMD windows before using the cwd-sync wrappers.");
         return true;
     }
@@ -137,6 +146,7 @@ public sealed class ShellIntegrationInstaller
         return $$"""
             {{StartMarker}}
             export PATH="$HOME/.local/bin:$PATH"
+            unalias hitch unhitch 2>/dev/null
             hitch() {
                 local starts_session=0
                 if (($# == 0)) || [[ "$1" == on || "$1" == start ]]; then starts_session=1; fi
@@ -235,6 +245,25 @@ public sealed class ShellIntegrationInstaller
         File.WriteAllText(Path.Combine(backupDirectory, $"user-path-{DateTimeOffset.UtcNow:yyyyMMddHHmmssfff}.txt"), oldPath);
         Environment.SetEnvironmentVariable("PATH", string.Join(Path.PathSeparator, new[] { directory }.Concat(entries)), EnvironmentVariableTarget.User);
     }
+
+    private static void BroadcastEnvironmentChanged()
+    {
+        const int HwndBroadcast = 0xffff;
+        const uint WmSettingChange = 0x001a;
+        const uint SmtoAbortIfHung = 0x0002;
+        _ = SendMessageTimeout(new IntPtr(HwndBroadcast), WmSettingChange, IntPtr.Zero, "Environment",
+            SmtoAbortIfHung, 5000, out _);
+    }
+
+    [System.Runtime.InteropServices.DllImport("user32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode, SetLastError = true)]
+    private static extern IntPtr SendMessageTimeout(
+        IntPtr windowHandle,
+        uint message,
+        IntPtr wParam,
+        string lParam,
+        uint flags,
+        uint timeoutMilliseconds,
+        out IntPtr result);
 
     private void BackupIfPresent(string path)
     {

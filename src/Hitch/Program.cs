@@ -16,7 +16,7 @@ internal static class Program
         }
         catch (Exception exception) when (exception is IOException or InvalidOperationException or System.ComponentModel.Win32Exception or
                                            UnauthorizedAccessException or FileNotFoundException or
-                                           PlatformNotSupportedException)
+                                           PlatformNotSupportedException or TimeoutException)
         {
             Console.Error.WriteLine($"hitch: {exception.Message}");
             return 1;
@@ -163,7 +163,7 @@ internal static class Program
 
     private static async Task<int> ContextAsync(string[] args)
     {
-        var id = args.FirstOrDefault(argument => !argument.StartsWith('-'));
+        var (id, tailValue) = ParseIdAndTail(args);
         if (id is null)
         {
             var sessions = Store.ListLive();
@@ -174,29 +174,33 @@ internal static class Program
             }
             foreach (var session in sessions)
             {
-                var response = await PipeClient.SendAsync(session.PipeName, new PipeRequest("context", Tail: 20));
-                if (response.Output is not null)
-                    Console.WriteLine(response.Output);
-                Console.WriteLine();
+                try
+                {
+                    var response = await PipeClient.SendAsync(session.PipeName, new PipeRequest("context", Tail: ClampTail(tailValue, 20)));
+                    if (response.Output is not null)
+                        Console.WriteLine(response.Output);
+                    Console.WriteLine();
+                }
+                catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or TimeoutException)
+                {
+                    Console.Error.WriteLine($"hitch: skipping session {session.Id}: {exception.Message}");
+                }
             }
             return 0;
         }
         var record = ResolveSession(id);
         if (record is null)
             return 1;
-        return await PrintResponseAsync(await PipeClient.SendAsync(record.PipeName, new PipeRequest("context", Tail: 80)), record.Id);
+        return await PrintResponseAsync(await PipeClient.SendAsync(record.PipeName, new PipeRequest("context", Tail: ClampTail(tailValue, 80))), record.Id);
     }
 
     private static async Task<int> CaptureAsync(string[] args)
     {
-        var target = OptionValue(args, "--target") ?? OptionValue(args, "-t")
-                     ?? args.FirstOrDefault(argument => !argument.StartsWith('-'));
+        var (target, tailValue) = ParseIdAndTail(args);
         var record = ResolveSession(target);
         if (record is null)
             return 1;
-        var tailText = OptionValue(args, "--tail");
-        var tail = int.TryParse(tailText, out var count) ? Math.Clamp(count, 1, 1000) : 80;
-        var response = await PipeClient.SendAsync(record.PipeName, new PipeRequest("capture", Tail: tail));
+        var response = await PipeClient.SendAsync(record.PipeName, new PipeRequest("capture", Tail: ClampTail(tailValue, 80)));
         if (response.Output is not null)
             Console.WriteLine(response.Output);
         if (!response.Ok)
@@ -206,28 +210,81 @@ internal static class Program
 
     private static async Task<int> SendKeysAsync(string[] args)
     {
-        var target = OptionValue(args, "--target") ?? OptionValue(args, "-t");
-        if (target is null)
+        var parsed = ParseSendKeys(args);
+        if (parsed.Error is not null)
         {
-            Console.Error.WriteLine("Usage: hitch send-keys -t <session-id> [--force] <text-or-keys...>");
+            Console.Error.WriteLine(parsed.Error);
             return 2;
         }
-        var force = args.Contains("--force", StringComparer.OrdinalIgnoreCase);
-        var keys = CollectTrailingValues(args, "--target", "-t", "--force", "--tail");
-        var record = ResolveSession(target);
+        var record = ResolveSession(parsed.Target);
         if (record is null)
             return 1;
-        var response = await PipeClient.SendAsync(record.PipeName, new PipeRequest("send-keys", keys, force));
+        var response = await PipeClient.SendAsync(record.PipeName, new PipeRequest("send-keys", parsed.Keys, parsed.Force));
         if (response.Message is not null)
             Console.WriteLine(response.Message);
         if (response.Ok)
         {
-            var tail = await PipeClient.SendAsync(record.PipeName, new PipeRequest("capture", Tail: 20));
+            var tail = await PipeClient.SendAsync(record.PipeName, new PipeRequest("capture", Tail: parsed.Tail));
             if (!string.IsNullOrWhiteSpace(tail.Output))
                 Console.WriteLine(tail.Output);
         }
         return response.Ok ? 0 : 1;
     }
+
+    internal sealed record SendKeysArgs(string? Target, bool Force, int Tail, string[] Keys, string? Error);
+
+    // Options are only recognised before the keys; everything after the first non-option (or `--`) is typed verbatim.
+    internal static SendKeysArgs ParseSendKeys(string[] args)
+    {
+        const string usage = "Usage: hitch send-keys -t <session-id> [--force] [--tail N] [--] <text-or-keys...>";
+        string? target = null;
+        var force = false;
+        var tail = 20;
+        var index = 0;
+        for (; index < args.Length; index++)
+        {
+            var arg = args[index];
+            if (arg == "--") { index++; break; }
+            if (arg is "-t" or "--target" or "--tail")
+            {
+                if (index + 1 >= args.Length)
+                    return new SendKeysArgs(null, false, tail, [], $"hitch: option '{arg}' needs a value. {usage}");
+                var value = args[++index];
+                if (arg == "--tail")
+                {
+                    if (!int.TryParse(value, out var count))
+                        return new SendKeysArgs(null, false, tail, [], $"hitch: --tail needs a number, got '{value}'.");
+                    tail = Math.Clamp(count, 1, 1000);
+                }
+                else target = value;
+            }
+            else if (arg.Equals("--force", StringComparison.OrdinalIgnoreCase)) force = true;
+            else if (arg.StartsWith("--", StringComparison.Ordinal))
+                return new SendKeysArgs(null, false, tail, [], $"hitch: unknown option '{arg}'. Options go before the keys. {usage}");
+            else break;
+        }
+        return target is null
+            ? new SendKeysArgs(null, force, tail, [], usage)
+            : new SendKeysArgs(target, force, tail, args[index..], null);
+    }
+
+    // For context/capture: --tail and -t/--target consume their values so a value is never taken as the session ID.
+    internal static (string? Id, string? Tail) ParseIdAndTail(string[] args)
+    {
+        string? id = null, tail = null, target = null;
+        for (var index = 0; index < args.Length; index++)
+        {
+            var arg = args[index];
+            if (arg.Equals("--tail", StringComparison.OrdinalIgnoreCase) && index + 1 < args.Length) tail = args[++index];
+            else if ((arg.Equals("-t", StringComparison.OrdinalIgnoreCase) || arg.Equals("--target", StringComparison.OrdinalIgnoreCase))
+                     && index + 1 < args.Length) target = args[++index];
+            else if (!arg.StartsWith('-')) id ??= arg;
+        }
+        return (target ?? id, tail);
+    }
+
+    internal static int ClampTail(string? text, int fallback) =>
+        int.TryParse(text, out var count) ? Math.Clamp(count, 1, 1000) : fallback;
 
     private static async Task<int> KillAsync(string[] args)
     {
@@ -313,22 +370,6 @@ internal static class Program
         return null;
     }
 
-    private static string[] CollectTrailingValues(string[] args, params string[] options)
-    {
-        var values = new List<string>();
-        for (var index = 0; index < args.Length; index++)
-        {
-            if (options.Contains(args[index], StringComparer.OrdinalIgnoreCase))
-            {
-                if (args[index] is "--target" or "-t" or "--tail")
-                    index++;
-                continue;
-            }
-            values.Add(args[index]);
-        }
-        return values.ToArray();
-    }
-
     private static int Unknown(string command)
     {
         Console.Error.WriteLine($"Unknown command '{command}'. Run `hitch --help` for usage.");
@@ -345,7 +386,7 @@ internal static class Program
         Console.WriteLine("  hitch status [SESSION-ID]       Show session state (list if ambiguous)");
         Console.WriteLine("  hitch context [SESSION-ID]      Show current directory, process state, and recent output");
         Console.WriteLine("  hitch capture -t SESSION-ID     Print recent transcript output");
-        Console.WriteLine("  hitch send-keys -t ID [--force] Send text or keys to a managed shell");
+        Console.WriteLine("  hitch send-keys -t ID [--force] [--tail N] KEYS  Send text or keys to a managed shell");
         Console.WriteLine("  hitch kill SESSION-ID           End a managed shell session");
         Console.WriteLine("  hitch setup [--yes]             Install shell integration (PowerShell/CMD on Windows, Bash on Linux)");
         Console.WriteLine("  hitch --skill                   Print built-in agent instructions");

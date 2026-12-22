@@ -24,7 +24,8 @@ jobs:
       - name: Verify Linux PTY helper and packaged app
         if: runner.os == 'Linux'
         run: |
-          dotnet publish src/Hitch/Hitch.csproj -c Release -r linux-x64 --self-contained true -p:PublishSingleFile=true -o artifacts/linux-ci
+          sudo apt-get update && sudo apt-get install -y clang zlib1g-dev
+          dotnet publish src/Hitch/Hitch.csproj -c Release -p:PublishProfile=NativeAotLinux -o artifacts/linux-ci
           test -x artifacts/linux-ci/hitch
           test -x artifacts/linux-ci/hitch-pty
           artifacts/linux-ci/hitch --version

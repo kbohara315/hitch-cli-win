@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using Microsoft.Win32.SafeHandles;
 using Hitch.Native;
 
 namespace Hitch.Sessions;
@@ -18,7 +19,6 @@ public sealed class SessionHost(SessionStore store)
         var cwd = Environment.CurrentDirectory;
         var size = ConsoleModeScope.GetSize();
         var redirectShellOutput = Console.IsOutputRedirected;
-        using var terminalMode = ConsoleModeScope.Enter();
         var hostExecutable = ResolveHostExecutable();
         var cmdShimPath = Path.Combine(store.SessionDirectory(id), OperatingSystem.IsLinux() ? "hitch" : "hitch.cmd");
         var shim = OperatingSystem.IsLinux()
@@ -31,7 +31,7 @@ public sealed class SessionHost(SessionStore store)
         {
             var bootstrapPath = Path.Combine(store.SessionDirectory(id), "bashrc");
             await File.WriteAllTextAsync(bootstrapPath, ManagedShellPrompt.BashBootstrap, cancellationToken);
-            shellArguments += $" --rcfile \"{bootstrapPath}\"";
+            shellArguments = $"--rcfile \"{bootstrapPath}\" {shellArguments}"; // bash wants long options before -i
         }
         else if (IsPowerShell(shell))
         {
@@ -73,6 +73,8 @@ public sealed class SessionHost(SessionStore store)
                 });
             Console.WriteLine($"Hitch session {id} · {Path.GetFileName(shell)}");
             Console.WriteLine("Agent commands can now inspect and control this session. Press Ctrl+\\ or run `hitch off` to stop it.");
+            // Raw mode comes after the banner (no "\n" stair-stepping) and after Process.Start, which rewrites termios.
+            using var terminalMode = ConsoleModeScope.Enter();
 
             var outputTask = PumpOutputAsync(shellSession, outputLog, activeLog, store, activity, id, shutdown.Token);
             var inputTask = PumpInputAsync(shellSession, store, activity, id, shutdown.Token);
@@ -92,6 +94,9 @@ public sealed class SessionHost(SessionStore store)
                 [pipeTask, monitorTask, resizeTask],
                 shellSession.DisposeAsync);
 
+            // A killed shell leaves its prompt unfinished; start the caller's next output on a fresh line.
+            if (OperatingSystem.IsLinux() && s_lastOutputByte != '\n')
+                await Console.OpenStandardOutput().WriteAsync("\r\n"u8.ToArray(), CancellationToken.None);
             var finalState = store.ReadState(id);
             if (!string.IsNullOrWhiteSpace(syncPath) && Directory.Exists(finalState.CurrentDirectory))
                 await File.WriteAllTextAsync(syncPath, finalState.CurrentDirectory, cancellationToken);
@@ -143,6 +148,7 @@ public sealed class SessionHost(SessionStore store)
         {
             await stdout.WriteAsync(bytes, cancellationToken);
             await stdout.FlushAsync(cancellationToken);
+            s_lastOutputByte = bytes.Span[^1];
             await outputLog.AppendAsync(bytes, cancellationToken);
             var cwd = parser.Observe(bytes.Span);
             if (cwd is not null)
@@ -157,7 +163,10 @@ public sealed class SessionHost(SessionStore store)
     private static async Task PumpInputAsync(IManagedTerminalSession shell, SessionStore store, SessionActivityTracker activity,
         string sessionId, CancellationToken cancellationToken)
     {
-        var stdin = Console.OpenStandardInput();
+        // .NET's stdin stream line-edits and re-enables ISIG on a Unix tty; read fd 0 directly.
+        Stream stdin = OperatingSystem.IsLinux()
+            ? new FileStream(new SafeFileHandle(0, ownsHandle: false), FileAccess.Read, 0)
+            : Console.OpenStandardInput();
         var buffer = new byte[4096];
         try
         {
@@ -190,19 +199,44 @@ public sealed class SessionHost(SessionStore store)
         CancellationToken cancellationToken)
     {
         bool wasRunning = false;
+        var idlePolls = 0;
         while (!cancellationToken.IsCancellationRequested && !shell.HasExited)
         {
-            var active = SelectActiveProcess(ProcessTreeInspector.GetDescendantNames(shell.ProcessId), shellName);
+            string? active;
+            if (OperatingSystem.IsLinux())
+            {
+                // The foreground process group is authoritative; /proc is only read for the shell, never scanned.
+                if (ProcessTreeInspector.GetLinuxForeground(shell.ProcessId) is not { } foreground)
+                {
+                    await Task.Delay(400, cancellationToken);
+                    continue;
+                }
+                active = foreground.Command;
+                idlePolls = active is null ? idlePolls + 1 : 0;
+                // Two idle polls in a row, so a just-submitted command is not mistaken for the prompt before it forks.
+                if (idlePolls >= 2 && !activity.Current.AtPrompt && ReadLinuxCwd(foreground.ShellProcessId) is { } cwd)
+                    store.SaveState(id, activity.PromptObserved(cwd, DateTimeOffset.UtcNow));
+            }
+            else
+                active = SelectActiveProcess(ProcessTreeInspector.GetDescendantNames(shell.ProcessId), shellName);
             var old = activity.Current;
             var running = active is not null || !old.AtPrompt;
             if (running && !wasRunning)
-                await File.WriteAllBytesAsync(store.ActiveOutputPath(id), [], cancellationToken);
+                await activeLog.ClearAsync(cancellationToken);
             var observed = activity.ProcessObserved(active, DateTimeOffset.UtcNow);
             if (!ReferenceEquals(observed, old))
                 store.SaveState(id, observed);
             wasRunning = running;
             await Task.Delay(400, cancellationToken);
         }
+    }
+
+    private static byte s_lastOutputByte = (byte)'\n';
+
+    private static string? ReadLinuxCwd(int processId)
+    {
+        try { return new FileInfo($"/proc/{processId}/cwd").LinkTarget; }
+        catch (IOException) { return null; }
     }
 
     internal static string? SelectActiveProcess(IEnumerable<string> descendants, string shellName)

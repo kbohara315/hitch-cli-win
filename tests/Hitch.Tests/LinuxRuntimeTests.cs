@@ -38,18 +38,41 @@ public sealed class LinuxRuntimeTests
     [Fact]
     public void LinuxShellArgumentsKeepGeneratedRcfilePathWithSpacesAsOneArgument()
     {
-        var args = LinuxPtySession.SplitArguments("--noprofile -i --rcfile \"/home/user/My Projects/Hitch/bashrc\"");
-        Assert.Equal(["--noprofile", "-i", "--rcfile", "/home/user/My Projects/Hitch/bashrc"], args);
+        var args = LinuxPtySession.SplitArguments("--rcfile \"/home/user/My Projects/Hitch/bashrc\" --noprofile -i");
+        Assert.Equal(["--rcfile", "/home/user/My Projects/Hitch/bashrc", "--noprofile", "-i"], args);
     }
 
     [Fact]
-    public void LinuxBashResolverDoesNotDisableTheExplicitRcfile()
+    public void LinuxBashResolverDoesNotDisableTheExplicitRcfileAndKeepsLongOptionsBeforeShortOnes()
     {
         if (!OperatingSystem.IsLinux()) return;
         var shell = ManagedShell.Resolve("bash");
-        Assert.Contains("--noprofile", shell.Arguments, StringComparison.Ordinal);
-        Assert.Contains("-i", shell.Arguments, StringComparison.Ordinal);
-        Assert.DoesNotContain("--norc", shell.Arguments, StringComparison.Ordinal);
+        var args = LinuxPtySession.SplitArguments(shell.Arguments).ToArray();
+        Assert.DoesNotContain("--norc", args);
+        Assert.Contains("--noprofile", args);
+        // bash rejects "--long" options that follow "-i"; SessionHost prepends --rcfile, so -i must come last.
+        Assert.Equal("-i", args[^1]);
+        Assert.All(args[..^1], argument => Assert.StartsWith("--", argument, StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void LinuxResolverLoadsUserConfigForZshAndFish()
+    {
+        if (!OperatingSystem.IsLinux()) return;
+        foreach (var name in new[] { "zsh", "fish" })
+        {
+            var path = new[] { "/usr/bin/" + name, "/bin/" + name }.FirstOrDefault(File.Exists);
+            if (path is null) continue;
+            Assert.Equal("-i", ManagedShell.Resolve(path).Arguments);
+        }
+    }
+
+    [Fact]
+    public void CwdMarkerParserAcceptsAPlainLeadingSlashPath()
+    {
+        if (!OperatingSystem.IsLinux()) return;
+        var marker = Encoding.UTF8.GetBytes("\u001b]7;file://localhost/tmp\u0007");
+        Assert.Equal("/tmp", new CwdMarkerParser().Observe(marker));
     }
 
     [Fact]
@@ -158,8 +181,8 @@ public sealed class LinuxRuntimeTests
         var control = Path.Combine(root, "resize.sock");
         var bootstrap = Path.Combine(root, "bash startup.rc");
         await File.WriteAllTextAsync(bootstrap, ManagedShellPrompt.BashBootstrap);
-        await File.WriteAllTextAsync(Path.Combine(root, ".bashrc"), "export HITCH_USER_RC_SEEN=loaded\n");
-        await using var shell = LinuxPtySession.Start("/bin/bash", $"--noprofile -i --rcfile \"{bootstrap}\"", root,
+        await File.WriteAllTextAsync(Path.Combine(root, ".bashrc"), "export HITCH_USER_RC_SEEN=loaded\nalias unhitch='hitch off'\n");
+        await using var shell = LinuxPtySession.Start("/bin/bash", $"--rcfile \"{bootstrap}\" --noprofile -i", root,
             80, 24, control, "/bin/true", new Dictionary<string, string?> { ["HITCH_SESSION"] = "42", ["HOME"] = root });
         var output = new StringBuilder();
         var outputGate = new object();
@@ -320,6 +343,60 @@ public sealed class LinuxRuntimeTests
         }
         finally
         {
+            if (!terminal.HasExited) terminal.Kill(entireProcessTree: true);
+            try { await reader.WaitAsync(TimeSpan.FromSeconds(2)); } catch (Exception) { }
+            if (Directory.Exists(runtime)) Directory.Delete(runtime, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task LinuxHostPassesSingleKeysAndCtrlCReachesTheChildNotTheHost()
+    {
+        if (!OperatingSystem.IsLinux()) return;
+        var runtime = Path.Combine(Path.GetTempPath(), "hitch keys test-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(runtime);
+        var hitch = FindBuiltHitch();
+        var script = new ProcessStartInfo("script") { UseShellExecute = false, RedirectStandardInput = true, RedirectStandardOutput = true };
+        script.ArgumentList.Add("-qefc");
+        script.ArgumentList.Add($"{QuoteShell(hitch)} on --shell /bin/bash");
+        script.ArgumentList.Add("/dev/null");
+        script.Environment["XDG_RUNTIME_DIR"] = runtime;
+        script.Environment["HOME"] = runtime;
+        using var terminal = Process.Start(script) ?? throw new InvalidOperationException("Could not start script(1) for key test.");
+        var output = new StringBuilder();
+        var reader = ReadOutputAsync(terminal.StandardOutput.BaseStream, output);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        bool Seen(string text) { lock (output) return output.ToString().Contains(text, StringComparison.Ordinal); }
+        async Task SendAsync(string text)
+        {
+            await terminal.StandardInput.BaseStream.WriteAsync(Encoding.UTF8.GetBytes(text), timeout.Token);
+            await terminal.StandardInput.BaseStream.FlushAsync(timeout.Token);
+        }
+        try
+        {
+            await WaitUntilAsync(() => Seen("\u001b]7;file://localhost"), timeout.Token);
+            // No newline is sent: only a raw-mode host lets bash's readline see Tab and complete "ech" to "echo ".
+            await SendAsync("ech\t");
+            await WaitUntilAsync(() => Seen("echo "), timeout.Token);
+            await SendAsync("\u0015sleep 30\r");
+            await Task.Delay(1000, timeout.Token);
+            await SendAsync("\u0003");
+            await SendAsync("echo $((6*7))\r");
+            await WaitUntilAsync(() => Seen("\r\n42\r\n"), timeout.Token);
+            Assert.False(terminal.HasExited);
+        }
+        finally
+        {
+            string text;
+            lock (output) text = output.ToString();
+            var id = Regex.Match(text, @"Hitch session (\d+)").Groups[1].Value;
+            if (id.Length > 0)
+            {
+                var stopInfo = new ProcessStartInfo(hitch, ["kill", id]) { UseShellExecute = false, RedirectStandardOutput = true };
+                stopInfo.Environment["XDG_RUNTIME_DIR"] = runtime;
+                using var stopper = Process.Start(stopInfo);
+                if (stopper is not null) await stopper.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(5));
+            }
             if (!terminal.HasExited) terminal.Kill(entireProcessTree: true);
             try { await reader.WaitAsync(TimeSpan.FromSeconds(2)); } catch (Exception) { }
             if (Directory.Exists(runtime)) Directory.Delete(runtime, recursive: true);
