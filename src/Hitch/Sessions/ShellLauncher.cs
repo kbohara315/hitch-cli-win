@@ -48,6 +48,18 @@ internal static class ShellLauncher
                 WriteFile(bootstrap, BashBootstrap);
                 arguments = ["--rcfile", bootstrap, "-i"]; // bash wants long options before -i
             }
+            else if (name == "zsh")
+            {
+                var bootstrap = Path.Combine(sessionDirectory, "zsh");
+                SessionStore.CreatePrivateDirectory(bootstrap);
+                WriteFile(Path.Combine(bootstrap, ".zshenv"), ZshEnvBootstrap);
+                WriteFile(Path.Combine(bootstrap, ".zprofile"), ZshProfileBootstrap);
+                WriteFile(Path.Combine(bootstrap, ".zshrc"), ZshRcBootstrap);
+                WriteFile(Path.Combine(bootstrap, ".zlogin"), ZshLoginBootstrap);
+                environment["ZDOTDIR"] = bootstrap;
+                environment["HITCH_USER_ZDOTDIR"] = Environment.GetEnvironmentVariable("ZDOTDIR") ?? Environment.GetEnvironmentVariable("HOME") ?? "";
+                arguments = ["-i"];
+            }
             else arguments = OperatingSystem.IsWindows() ? [] : ["-i"];
         }
         return new ShellLaunch(executable, arguments, workingDirectory, environment);
@@ -95,16 +107,70 @@ internal static class ShellLauncher
         __hitch_commands=("${PROMPT_COMMAND[@]-}")
         __hitch_tag='\[\e[32m\]#'$HITCH_SESSION'\[\e[0m\] '
         __hitch_prompt() {
-            local c
-            for c in "${__hitch_commands[@]}"; do eval "$c"; done
+            local c status=$?
+            for c in "${__hitch_commands[@]}"; do
+                __hitch_restore_status() { return "$1"; }
+                __hitch_restore_status "$status"
+                eval "$c"
+            done
+            printf '\033]7;exit:%d\007' "$status"
             printf '\033]7;file://localhost%s\007' "${PWD//%/%25}"
             [[ $PS1 == "$__hitch_tag"* ]] || PS1=$__hitch_tag$PS1
+            return "$status"
         }
         PROMPT_COMMAND=__hitch_prompt
         # An alias of the same name (upstream Hitch installs one) would make the definitions below a syntax error.
         unalias hitch unhitch 2>/dev/null
         hitch() { "$HITCH_EXE" "$@"; }
         unhitch() { hitch off; }
+        """;
+
+    internal const string ZshEnvBootstrap = """
+        __hitch_bootstrap_zdotdir=$ZDOTDIR
+        __hitch_user_zdotdir=${HITCH_USER_ZDOTDIR:-$HOME}
+        ZDOTDIR=$__hitch_user_zdotdir
+        [[ -r "$ZDOTDIR/.zshenv" ]] && source "$ZDOTDIR/.zshenv"
+        __hitch_user_zdotdir=$ZDOTDIR
+        ZDOTDIR=$__hitch_bootstrap_zdotdir
+        """;
+
+    internal const string ZshProfileBootstrap = """
+        __hitch_bootstrap_zdotdir=$ZDOTDIR
+        ZDOTDIR=$__hitch_user_zdotdir
+        [[ -r "$ZDOTDIR/.zprofile" ]] && source "$ZDOTDIR/.zprofile"
+        __hitch_user_zdotdir=$ZDOTDIR
+        ZDOTDIR=$__hitch_bootstrap_zdotdir
+        """;
+
+    internal const string ZshRcBootstrap = """
+        __hitch_bootstrap_zdotdir=$ZDOTDIR
+        ZDOTDIR=$__hitch_user_zdotdir
+        [[ -r "$ZDOTDIR/.zshrc" ]] && source "$ZDOTDIR/.zshrc"
+        __hitch_user_zdotdir=$ZDOTDIR
+        ZDOTDIR=$__hitch_bootstrap_zdotdir
+        function __hitch_precmd {
+            local __hitch_status=$?
+            printf '\033]7;exit:%d\007' $__hitch_status
+            printf '\033]7;file://localhost%s\007' "${PWD//%/%25}"
+            return 0
+        }
+        precmd_functions+=(__hitch_precmd)
+        if [[ -o login ]]; then
+            ZDOTDIR=$__hitch_bootstrap_zdotdir
+        else
+            ZDOTDIR=$__hitch_user_zdotdir
+        fi
+        unalias hitch unhitch 2>/dev/null || true
+        function hitch { "$HITCH_EXE" "$@" }
+        function unhitch { hitch off }
+        """;
+
+    internal const string ZshLoginBootstrap = """
+        __hitch_bootstrap_zdotdir=$ZDOTDIR
+        ZDOTDIR=$__hitch_user_zdotdir
+        [[ -r "$ZDOTDIR/.zlogin" ]] && source "$ZDOTDIR/.zlogin"
+        __hitch_user_zdotdir=$ZDOTDIR
+        ZDOTDIR=$__hitch_user_zdotdir
         """;
 
     internal const string PowerShellBootstrap = """
