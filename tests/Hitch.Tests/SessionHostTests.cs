@@ -94,7 +94,7 @@ public sealed class SessionHostTests : IDisposable
         {
             var host = StartHost();
             await WaitListeningAsync();
-            _terminal.Print($"\u001b]7;file://localhost{workDirectory}\a$ exit");
+            _terminal.Print($"\u001b]7;file://localhost/{workDirectory.TrimStart('/')}\a$ exit");
             _terminal.Exit(7);
             Assert.Equal(7, await host.WaitAsync(TimeSpan.FromSeconds(10)));
             Assert.EndsWith("$ exit\r\n", _terminal.Displayed(), StringComparison.Ordinal);

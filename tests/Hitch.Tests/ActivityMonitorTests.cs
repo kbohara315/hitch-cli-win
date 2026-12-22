@@ -28,7 +28,7 @@ public sealed class ActivityMonitorTests : IDisposable
 
     private ActivityMonitor Monitor(string initial = "/init") => new(initial, () => _fg, _transcript, _clock);
     private static byte[] Marker(string path, string host = "localhost", bool st = false) =>
-        Encoding.UTF8.GetBytes($"\x1b]7;file://{host}{path}" + (st ? "\x1b\\" : "\a"));
+        Encoding.UTF8.GetBytes($"\x1b]7;file://{host}{(path.Contains(":\\") && path[0] != '/' ? "/" : "")}{path}" + (st ? "\x1b\\" : "\a"));
 
     [Fact]
     public void StartsPendingThenBecomesIdleAfterTheGraceWithoutAHook()

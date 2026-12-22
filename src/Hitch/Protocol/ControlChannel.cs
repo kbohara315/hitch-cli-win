@@ -133,7 +133,7 @@ internal static class ControlChannel
         }
         catch (TimeoutException)
         {
-            throw new IOException("Timed out connecting to the session host (it may not be running).");
+            throw new IOException("The session host is not running or not accepting connections.");
         }
         catch (SocketException exception)
         {

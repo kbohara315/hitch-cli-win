@@ -105,19 +105,23 @@ public sealed class ControlChannelTests : IDisposable
         await using var host = await Host.StartAsync(Echo);
         await using (var raw = await Host.ConnectRawAsync(host.Address))
         {
-            switch (kind)
+            try
             {
-                case "negative": await raw.WriteAsync(BitConverter.GetBytes(-5)); break;
-                case "zero": await raw.WriteAsync(BitConverter.GetBytes(0)); break;
-                case "huge": await raw.WriteAsync(BitConverter.GetBytes(2 * 1024 * 1024)); break;
-                case "badjson": await Host.WriteFrameAsync(raw, "{not json"); break;
-                case "null": await Host.WriteFrameAsync(raw, "null"); break;
-                case "truncated":
-                    await raw.WriteAsync(BitConverter.GetBytes(100));
-                    await raw.WriteAsync(Encoding.UTF8.GetBytes("{\"action\":"));
-                    break;
-                default: await raw.WriteAsync(new byte[] { 0xff, 0xfe, 0x00, 0x80, 0x12, 0x34, 0x56, 0x78, 0x9a }); break;
+                switch (kind)
+                {
+                    case "negative": await raw.WriteAsync(BitConverter.GetBytes(-5)); break;
+                    case "zero": await raw.WriteAsync(BitConverter.GetBytes(0)); break;
+                    case "huge": await raw.WriteAsync(BitConverter.GetBytes(2 * 1024 * 1024)); break;
+                    case "badjson": await Host.WriteFrameAsync(raw, "{not json"); break;
+                    case "null": await Host.WriteFrameAsync(raw, "null"); break;
+                    case "truncated":
+                        await raw.WriteAsync(BitConverter.GetBytes(100));
+                        await raw.WriteAsync(Encoding.UTF8.GetBytes("{\"action\":"));
+                        break;
+                    default: await raw.WriteAsync(new byte[] { 0xff, 0xfe, 0x00, 0x80, 0x12, 0x34, 0x56, 0x78, 0x9a }); break;
+                }
             }
+            catch (IOException) { } // the host may hang up on a bad length before the write ends
         } // disconnects without reading
 
         Assert.True((await ControlChannel.SendAsync(host.Address, new PipeRequest("alive"))).Ok);
