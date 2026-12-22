@@ -101,6 +101,12 @@ public sealed class EndToEndTests : IDisposable
         Assert.True(sent.Code == 0, sent.Output);
         await WaitForAsync(() => Screen.Contains("MARK42", StringComparison.Ordinal), "the command's output");
 
+        var run = await CliAsync("run", "-t", "1", "--tail", "20", "--", "printf", "'%s\\n'", "Enter");
+        Assert.Equal(0, run.Code);
+        Assert.Contains("Enter", run.Output, StringComparison.Ordinal);
+        Assert.Contains("[hitch] finished", run.Output, StringComparison.Ordinal);
+        Assert.Contains("· session 1 · ", run.Output, StringComparison.Ordinal);
+
         // While a command runs, plain input is refused; Ctrl+C is not.
         Assert.Equal(0, (await CliAsync("send-keys", "-t", "1", "sleep 30", "Enter")).Code);
         await WaitUntilStatusAsync("True");

@@ -3,7 +3,7 @@ using Hitch.Protocol;
 
 namespace Hitch.Sessions;
 
-internal enum WaitOutcome { Refused, NotInterrupted, Finished, LooksFinished, MaybeWaitingForInput, StillRunning }
+internal enum WaitOutcome { Refused, NotInterrupted, Finished, LooksFinished, MaybeWaitingForInput, StillRunning, TypedNotSubmitted }
 
 /// <summary>Sends keys and waits for what they start. Runs in the short-lived client, so the session host never polls.</summary>
 internal sealed class CommandWait(Func<PipeRequest, Task<PipeResponse>> ask)
@@ -23,19 +23,21 @@ internal sealed class CommandWait(Func<PipeRequest, Task<PipeResponse>> ask)
             var interrupt = await ask(new PipeRequest("send-keys", keys[..1]));
             if (!interrupt.Ok) return (WaitOutcome.Refused, interrupt);
             since = interrupt.Position;
-            if (await UntilAsync(clock, limit, mayAsk: false) == WaitOutcome.StillRunning)
+            if ((await UntilAsync(clock, limit, mayAsk: false, typedWithoutSubmission: false)).Outcome == WaitOutcome.StillRunning)
                 return (WaitOutcome.NotInterrupted, await OutputAsync(since, tail));
             keys = keys[1..];
         }
         var sent = await ask(new PipeRequest("send-keys", keys, force));
         if (!sent.Ok) return (WaitOutcome.Refused, sent);
-        var outcome = await UntilAsync(clock, limit, mayAsk: true);
-        return (outcome, await OutputAsync(since ?? sent.Position, tail));
+        var typedWithoutSubmission = !KeysSubmitted(keys) && !KeyEncoder.IsControlOnly(keys);
+        var (outcome, exitCode) = await UntilAsync(clock, limit, mayAsk: true, typedWithoutSubmission);
+        var response = await OutputAsync(since ?? sent.Position, tail);
+        return (outcome, response with { ExitCode = exitCode });
     }
 
     private Task<PipeResponse> OutputAsync(long? since, int tail) => ask(new PipeRequest("capture", Tail: tail, Since: since));
 
-    private async Task<WaitOutcome> UntilAsync(Stopwatch clock, TimeSpan limit, bool mayAsk)
+    private async Task<(WaitOutcome Outcome, int? ExitCode)> UntilAsync(Stopwatch clock, TimeSpan limit, bool mayAsk, bool typedWithoutSubmission)
     {
         long? position = null;
         var idleBefore = false;
@@ -48,14 +50,18 @@ internal sealed class CommandWait(Func<PipeRequest, Task<PipeResponse>> ask)
             // Idle must hold for two looks with no new output: the prompt text follows its marker, and a shell
             // without a prompt hook looks idle between two commands of a list.
             if (!state.CommandRunning && idleBefore && !moved)
-                return state.Guessed ? WaitOutcome.LooksFinished : WaitOutcome.Finished;
+                return (typedWithoutSubmission ? WaitOutcome.TypedNotSubmitted
+                    : state.Guessed ? WaitOutcome.LooksFinished : WaitOutcome.Finished, state.ExitCode);
             idleBefore = !state.CommandRunning;
             // Test runners and progress bars also stop mid-line, so only a line that looks like a question returns soon.
             if (mayAsk && state.CommandRunning && state.UnfinishedLine is { } line
                 && quiet.ElapsedMilliseconds >= ("?:>])".Contains(line[^1]) ? QuestionMs : UnfinishedLineMs))
-                return WaitOutcome.MaybeWaitingForInput;
-            if (clock.Elapsed >= limit) return WaitOutcome.StillRunning;
+                return (WaitOutcome.MaybeWaitingForInput, null);
+            if (clock.Elapsed >= limit) return (WaitOutcome.StillRunning, null);
             await Task.Delay(PollMs);
         }
     }
+
+    private static bool KeysSubmitted(IReadOnlyList<string> keys) =>
+        keys.Any(key => key is "Enter" or "C-m" || key.Contains('\r') || key.Contains('\n'));
 }

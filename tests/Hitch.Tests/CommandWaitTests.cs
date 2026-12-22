@@ -114,4 +114,29 @@ public sealed class CommandWaitTests
         Assert.Contains("--force", response.Message, StringComparison.Ordinal);
         Assert.Empty(_sent);
     }
+
+    [Fact]
+    public async Task IdleInputWithoutEnterIsReportedAsTypedNotSubmitted()
+    {
+        var (outcome, _) = await Run(1000, "unfinished text");
+        Assert.Equal(WaitOutcome.TypedNotSubmitted, outcome);
+    }
+
+    [Fact]
+    public async Task CarriesKnownExitCodeFromFinalIdleStatus()
+    {
+        _onKeys = _ => Prompt();
+        var wait = new CommandWait(request =>
+        {
+            if (request.Action == "status")
+            {
+                _onLook(++_looks);
+                return Task.FromResult(_control.Handle(request).Response with { ExitCode = _looks > 1 ? 7 : null });
+            }
+            return Task.FromResult(_control.Handle(request).Response);
+        }) { PollMs = 5 };
+        var (outcome, response) = await wait.RunAsync(["true", "Enter"], false, 100, TimeSpan.FromSeconds(1));
+        Assert.Equal(WaitOutcome.Finished, outcome);
+        Assert.Equal(7, response.ExitCode);
+    }
 }
