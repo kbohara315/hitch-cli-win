@@ -210,6 +210,11 @@ internal static class Program
             Console.Error.WriteLine(parsed.Error);
             return 2;
         }
+        if (parsed.Wait is not null && !parsed.Force && HasMultipleSubmissions(parsed.Keys))
+        {
+            Console.Error.WriteLine("hitch: send-keys --wait accepts one submission; send one line at a time or join commands with ';' or '&&'.");
+            return 2;
+        }
         var record = await ResolveSessionAsync(parsed.Target, "hitch send-keys -t ID -- <text-or-keys...>");
         if (record is null)
             return 1;
@@ -238,6 +243,14 @@ internal static class Program
         }
         PrintWaitResult(record, outcome, response, seconds, args.Tail);
         return outcome == WaitOutcome.NotInterrupted ? 1 : 0;
+    }
+
+    internal static bool HasMultipleSubmissions(string[] keys)
+    {
+        var bytes = KeyEncoder.Encode(keys);
+        var count = bytes.Count(value => value is (byte)'\r' or (byte)'\n');
+        return count > 1 || bytes.Select((value, index) => (value, index))
+            .Any(item => (item.value is (byte)'\r' or (byte)'\n') && item.index != bytes.Length - 1);
     }
 
     internal sealed record RunArgs(string? Target, int Wait, int Tail, string? Command, string? Error);
@@ -277,6 +290,9 @@ internal static class Program
             else break;
         }
         var command = string.Join(' ', args[index..]);
+        if (command.Contains('\r') || command.Contains('\n'))
+            return new RunArgs(target, wait, tail, command,
+                "hitch: run accepts one command line; join commands with ';' or '&&', or put them in a script file.");
         return new RunArgs(target, wait, tail, command, string.IsNullOrWhiteSpace(command)
             ? $"hitch: command is required. {usage}" : null);
     }

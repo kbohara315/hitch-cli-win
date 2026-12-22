@@ -106,11 +106,35 @@ public sealed class CliArgumentTests
     }
 
     [Theory]
+    [InlineData("true\nfalse")]
+    [InlineData("true\rfalse")]
+    public void RunRejectsMultilineCommands(string command)
+    {
+        var parsed = Program.ParseRun(["-t", "1", command]);
+        Assert.Contains("join commands with ';' or '&&'", parsed.Error, StringComparison.Ordinal);
+    }
+
+    [Theory]
     [InlineData(20, 80)]
     [InlineData(300, 1000)]
     [InlineData(1000, null)]
     public void TailHintSuggestsMoreOrOmitsCommandAtMaximum(int tail, int? expected)
     {
         Assert.Equal(expected, Program.ContextTailHint(tail));
+    }
+
+    [Fact]
+    public void DetectsMultipleOrNonFinalSubmissions()
+    {
+        Assert.True(Program.HasMultipleSubmissions(["first", "Enter", "second"]));
+        Assert.True(Program.HasMultipleSubmissions(["first\r\nsecond"]));
+        Assert.True(Program.HasMultipleSubmissions(["first", "Enter", "second", "Enter"]));
+    }
+
+    [Fact]
+    public void AllowsSingleFinalSubmissionOrTypedInput()
+    {
+        Assert.False(Program.HasMultipleSubmissions(["first", "Enter"]));
+        Assert.False(Program.HasMultipleSubmissions(["first"]));
     }
 }
