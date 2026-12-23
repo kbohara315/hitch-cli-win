@@ -11,7 +11,7 @@ public sealed class CliArgumentTests
     [Fact]
     public void FindMatchesOnlyTheExactSessionId()
     {
-        var root = Path.Combine(Path.GetTempPath(), "hitch-tests-" + Guid.NewGuid().ToString("N"));
+        var root = Path.Combine(Path.GetTempPath(), "ht-" + Guid.NewGuid().ToString("N")[..8]); // short: macOS limits socket paths to 103 bytes
         var store = new SessionStore(root);
         var start = new DateTimeOffset(Process.GetCurrentProcess().StartTime.ToUniversalTime());
         using var listener = OperatingSystem.IsWindows() ? null : new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
