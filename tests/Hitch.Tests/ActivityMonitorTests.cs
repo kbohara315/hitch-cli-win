@@ -169,7 +169,7 @@ public sealed class ActivityMonitorTests : IDisposable
     public void NonHitchOsc7UpdatesCwdButDoesNotCompleteThePrompt()
     {
         var m = Monitor();
-        m.OutputReceived(Encoding.UTF8.GetBytes($"\x1b]7;file://fish-host{_dir}\a"));
+        m.OutputReceived(Marker(_dir, "fish-host"));
 
         Assert.True(m.Snapshot().CommandRunning);
         Assert.Equal(_dir, m.Snapshot().WorkingDirectory);
