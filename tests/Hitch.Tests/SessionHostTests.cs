@@ -94,6 +94,8 @@ public sealed class SessionHostTests : IDisposable
         _terminal.Keyboard.Add("\r"u8.ToArray());
         Assert.Equal("\r", await _terminal.NextInput());
         _terminal.Print("\u001b]7;file://localhost/\u0007");
+        for (var attempt = 0; attempt < 100 && (await ControlChannel.SendAsync(record.PipeName, new PipeRequest("status"))).CommandRunning; attempt++)
+            await Task.Delay(10);
         var sent = await ControlChannel.SendAsync(record.PipeName, new PipeRequest("send-keys", ["echo agent"]));
         Assert.True(sent.Ok);
         Assert.Equal("echo agent", await _terminal.NextInput());
