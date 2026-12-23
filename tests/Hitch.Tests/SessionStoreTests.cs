@@ -8,7 +8,7 @@ namespace Hitch.Tests;
 
 public sealed class SessionStoreTests : IDisposable
 {
-    private readonly string _root = Path.Combine(Path.GetTempPath(), "hitch-store-" + Guid.NewGuid().ToString("N"));
+    private readonly string _root = Path.Combine(Path.GetTempPath(), "hs-" + Guid.NewGuid().ToString("N")[..8]); // short: macOS limits socket paths to 103 bytes
     private SessionStore Store => new(_root);
 
     public void Dispose()

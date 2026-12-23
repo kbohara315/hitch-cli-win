@@ -115,9 +115,9 @@ public sealed class EndToEndTests : IDisposable
         Assert.Contains("[hitch] finished", run.Output, StringComparison.Ordinal);
         Assert.Contains("· session 1 · ", run.Output, StringComparison.Ordinal);
 
-        var changedDirectory = await CliAsync("run", "-t", "1", "--", "cd", "/tmp");
+        var changedDirectory = await CliAsync("run", "-t", "1", "--", "cd", "/usr"); // not a symlink on macOS, unlike /tmp
         Assert.Equal(0, changedDirectory.Code);
-        Assert.Contains("· session 1 · /tmp", changedDirectory.Output, StringComparison.Ordinal);
+        Assert.Contains("· session 1 · /usr", changedDirectory.Output, StringComparison.Ordinal);
 
         // While a command runs, plain input is refused; Ctrl+C is not.
         Assert.Equal(0, (await CliAsync("send-keys", "-t", "1", "sleep 30", "Enter")).Code);
