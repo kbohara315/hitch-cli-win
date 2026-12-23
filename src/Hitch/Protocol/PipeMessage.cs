@@ -16,4 +16,5 @@ public sealed record PipeResponse(
     bool CommandRunning = false,
     long? Position = null,
     string? UnfinishedLine = null,
-    bool Guessed = false);
+    bool Guessed = false,
+    int? ExitCode = null);

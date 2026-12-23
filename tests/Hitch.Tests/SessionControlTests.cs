@@ -34,6 +34,7 @@ public sealed class SessionControlTests
         public void Print(string text) { var bytes = Encoding.UTF8.GetBytes(text); Transcript.Append(bytes); Activity.OutputReceived(bytes); }
         public PipeResponse Send(params string[] keys) => Control.Handle(new PipeRequest("send-keys", keys)).Response;
         public PipeResponse Ask(string action, int? tail = null) => Control.Handle(new PipeRequest(action, Tail: tail)).Response;
+        public void Type(string text) => Control.ForwardKeyboard(Encoding.UTF8.GetBytes(text), () => false, () => { });
     }
 
     [Fact]
@@ -50,6 +51,19 @@ public sealed class SessionControlTests
         var running = rig.Ask("status");
         Assert.True(running.CommandRunning);
         Assert.Equal("node server.js", running.Message);
+    }
+
+    [Fact]
+    public void StatusReportsKnownExitCodeOnlyWhenIdle()
+    {
+        var rig = new Rig();
+        rig.Send("false", "Enter");
+        Assert.Null(rig.Ask("status").ExitCode);
+        rig.Activity.OutputReceived(Encoding.UTF8.GetBytes($"\u001b]7;exit:1\a\u001b]7;file://localhost/{Cwd}\a"));
+
+        Assert.Equal(1, rig.Ask("status").ExitCode);
+        rig.Send("true", "Enter");
+        Assert.Null(rig.Ask("status").ExitCode);
     }
 
     [Fact]
@@ -113,6 +127,187 @@ public sealed class SessionControlTests
         Assert.Contains("--force", refused.Message);
         Assert.True(refused.CommandRunning);
         Assert.Empty(rig.Written);
+    }
+
+    [Fact]
+    public void HalfTypedUserLineRefusesTextAndBareEnterUntilSubmitted()
+    {
+        var rig = new Rig();
+        rig.Type("echo HUMAN ");
+
+        var refusedText = rig.Send("echo agent");
+        var refusedEnter = rig.Send("Enter");
+        var refusedControl = rig.Send("C-u");
+        var refusedExecute = rig.Send("C-o");
+        var refusedComposite = rig.Send("C-c", "echo agent", "Enter");
+        var refusedLongControl = rig.Send("C-x agent");
+        Assert.False(refusedText.Ok);
+        Assert.False(refusedEnter.Ok);
+        Assert.False(refusedControl.Ok);
+        Assert.False(refusedExecute.Ok);
+        Assert.False(refusedComposite.Ok);
+        Assert.False(refusedLongControl.Ok);
+        Assert.DoesNotContain("--force", refusedControl.Message!, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("half-typed line", refusedText.Message);
+        Assert.DoesNotContain("erase", refusedText.Message!, StringComparison.OrdinalIgnoreCase);
+        Assert.Empty(rig.Written);
+
+        rig.Type("\r");
+        rig.Prompt(Cwd);
+        Assert.True(rig.Send("echo agent", "Enter").Ok);
+    }
+
+    [Fact]
+    public void CtrlCAndEnterClearTheHalfTypedLineAndForceOverridesIt()
+    {
+        var rig = new Rig();
+        rig.Type("rm ");
+        Assert.False(rig.Send("C-c").Ok);
+        Assert.True(rig.Control.Handle(new PipeRequest("send-keys", ["C-c"], Force: true)).Response.Ok);
+        rig.Prompt(Cwd);
+        Assert.True(rig.Send("Enter").Ok);
+
+        var second = new Rig();
+        second.Type("rm ");
+        Assert.False(second.Send("C-u").Ok);
+        Assert.True(second.Control.Handle(new PipeRequest("send-keys", ["C-u"], Force: true)).Response.Ok);
+        second.Prompt(Cwd);
+        Assert.False(second.Send("Enter").Ok);
+        second.Type("\x15");
+        Assert.False(second.Send("Enter").Ok);
+        second.Type("\r");
+        second.Prompt(Cwd);
+        Assert.True(second.Send("Enter").Ok);
+
+        var third = new Rig();
+        third.Type("rm ");
+        Assert.True(third.Control.Handle(new PipeRequest("send-keys", ["y"], Force: true)).Response.Ok);
+
+        var fourth = new Rig();
+        fourth.Type("rm ");
+        fourth.Type("\x0f");
+        Assert.False(fourth.Send("echo agent").Ok);
+        fourth.Type("\r");
+        fourth.Prompt(Cwd);
+        Assert.True(fourth.Send("echo agent").Ok);
+
+        var fifth = new Rig();
+        fifth.Type("rm ");
+        fifth.Type("\x0f");
+        Assert.False(fifth.Send("echo agent").Ok);
+        fifth.Type("\x03");
+        fifth.Prompt(Cwd);
+        Assert.True(fifth.Send("echo agent").Ok);
+
+        var sixth = new Rig();
+        sixth.Type("rm ");
+        Assert.True(sixth.Control.Handle(new PipeRequest("send-keys", ["C-o"], Force: true)).Response.Ok);
+        Assert.False(sixth.Send("C-c").Ok);
+    }
+
+    [Fact]
+    public void Win32EnterThroughForwardKeyboardStartsActivity()
+    {
+        var rig = new Rig();
+        rig.Control.ForwardKeyboard("\x1b[13;28;13;1;0;0_"u8, () => false, () => { });
+
+        Assert.True(rig.Ask("status").CommandRunning);
+    }
+
+    [Fact]
+    public void AgentCtrlUDoesNotClearTheUserLine()
+    {
+        var rig = new Rig();
+        rig.Type("rm ");
+
+        Assert.False(rig.Send("C-u").Ok);
+        Assert.True(rig.Control.Handle(new PipeRequest("send-keys", ["C-u"], Force: true)).Response.Ok);
+        rig.Control.ForwardKeyboard("\u001b[I"u8, () => false, () => { });
+        Assert.False(rig.Send("echo agent").Ok);
+
+        rig.Type("\x03");
+        rig.Prompt(Cwd);
+        Assert.True(rig.Send("echo agent").Ok);
+    }
+
+    [Fact]
+    public void KeyboardInputRemainsProtectedAfterTheNextPromptMarker()
+    {
+        var rig = new Rig();
+        Assert.True(rig.Send("read -n1", "Enter").Ok);
+        rig.Control.ForwardKeyboard("q"u8, () => false, () => { });
+        rig.Prompt(Cwd);
+        Assert.False(rig.Send("echo agent").Ok);
+    }
+
+    [Fact]
+    public void BusyRefusalNamesCommandAndIncludesOnlyFiveOutputLines()
+    {
+        var rig = new Rig { Foreground = new Foreground("npm test", null, true) };
+        rig.Print("one\ntwo\nthree\nfour\nfive\nsix\n");
+
+        var response = rig.Send("text");
+
+        Assert.False(response.Ok);
+        Assert.Contains("npm test", response.Message);
+        Assert.Contains("--force only to answer", response.Message);
+        Assert.Contains($"two{Environment.NewLine}three{Environment.NewLine}four{Environment.NewLine}five{Environment.NewLine}six", response.Message);
+        Assert.Null(response.Output);
+    }
+
+    [Fact]
+    public void BusyRefusalBoundsAHugeSingleOutputLine()
+    {
+        var rig = new Rig { Foreground = new Foreground("npm test", null, true) };
+        rig.Print(new string('x', 100_000));
+
+        var response = rig.Send("text");
+
+        Assert.False(response.Ok);
+        Assert.Contains("[truncated]", response.Message);
+        Assert.True(response.Message!.Length < 2200);
+        Assert.EndsWith(new string('x', 50), response.Message);
+    }
+
+    [Fact]
+    public void ContextBoundsActiveOutputTail()
+    {
+        var rig = new Rig();
+        rig.Send("command", "Enter");
+        rig.Print(string.Join("\n", Enumerable.Repeat(new string('y', 1000), 5)) + "\n");
+        rig.Foreground = new Foreground("npm test", null, true);
+
+        var response = rig.Control.Handle(new PipeRequest("context", Tail: 1)).Response;
+
+        Assert.Contains("[truncated]", response.Output);
+        Assert.True(response.Output!.Length < 3500);
+        Assert.EndsWith(new string('y', 50), response.Output);
+    }
+
+    [Fact]
+    public void ContextDoesNotRepeatActiveOutputAlreadyInRecentTail()
+    {
+        var rig = new Rig();
+        rig.Send("x", "Enter");
+        rig.Print("one\ntwo\nthree\nfour\nfive\n");
+        rig.Foreground = new Foreground("npm test", null, true);
+
+        var output = rig.Ask("context").Output!;
+
+        Assert.DoesNotContain("--- active output ---", output);
+    }
+
+    [Fact]
+    public void ContextDoesNotRepeatUnboundedActiveOutputWhenItsDisplayTailIsTruncated()
+    {
+        var rig = new Rig();
+        rig.Send("x", "Enter");
+        rig.Print(new string('z', 2500) + "\n");
+        rig.Foreground = new Foreground("npm test", null, true);
+
+        var output = rig.Ask("context").Output!;
+
+        Assert.DoesNotContain("--- active output ---", output);
     }
 
     [Fact]

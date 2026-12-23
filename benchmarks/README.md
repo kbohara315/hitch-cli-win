@@ -7,9 +7,10 @@ Compares one or more published executables with only the Python 3 standard libra
 ```sh
 python3 benchmarks/run.py artifacts/old/hitch artifacts/new/hitch
 python3 benchmarks/run.py --rounds 5 --idle 10 --no-throughput a/hitch b/hitch
+python3 benchmarks/run.py --no-wait-cpu a/hitch   # skip the 10-second `sleep` wait test
 ```
 
-Each run uses a throwaway `HOME` and `XDG_RUNTIME_DIR` under `/tmp`, so your own sessions are never touched, and stops only the processes it started. Executables are measured round-robin (interleaved) and the table shows medians of: file size, `--version` time (30 runs), session start, idle memory and CPU, keystroke echo latency, `context` time, output throughput, and bytes left on disk. It works with any layout in which `hitch on --shell /bin/bash` starts a session, including builds that still ship a `hitch-pty` sidecar. Memory is PSS on Linux and RSS on macOS, so compare macOS only with macOS. `DOTNET_*` environment variables are forwarded to the session, to compare runtime knobs. Timings are diagnostic: run on a quiet, plugged-in machine and do not use them as CI thresholds.
+Each run uses a throwaway `HOME` and `XDG_RUNTIME_DIR` under `/tmp`, so your own sessions are never touched, and stops only the processes it started. Executables are measured round-robin (interleaved) and the table shows medians of: file size, `--version` time (30 runs), session start, idle memory and CPU, keystroke echo latency, `context` time, `send-keys --wait` latency (wall time of `true`, median of 8 samples per round) and reply bytes (a proxy for agent tokens), `send-keys --wait` CPU seconds of the session host and of the waiting client during a `sleep 10` (the host figure is Linux only and shows n/a on macOS; the client is measured with `getrusage` on both), output throughput, and bytes left on disk. Only `send-keys --wait` is used, so older builds that have it can be compared. It works with any layout in which `hitch on --shell /bin/bash` starts a session, including builds that still ship a `hitch-pty` sidecar. Memory is PSS on Linux and RSS on macOS, so compare macOS only with macOS. `DOTNET_*` environment variables are forwarded to the session, to compare runtime knobs. Timings are diagnostic: run on a quiet, plugged-in machine and do not use them as CI thresholds.
 
 ## Windows: `run.ps1`
 

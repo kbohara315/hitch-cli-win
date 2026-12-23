@@ -97,7 +97,7 @@ public sealed class ActivityMonitorTests : IDisposable
     [InlineData(true)]
     public void MarkerSplitAtEveryByteOffsetAndAcrossThreeChunks(bool st)
     {
-        var full = Encoding.UTF8.GetBytes("before\x1b[0m").Concat(Marker(_dir, "host", st)).Concat("after"u8.ToArray()).ToArray();
+        var full = Encoding.UTF8.GetBytes("before\x1b[0m").Concat(Marker(_dir, "localhost", st)).Concat("after"u8.ToArray()).ToArray();
         for (var cut = 0; cut <= full.Length; cut++)
         {
             var m = Monitor();
@@ -118,6 +118,62 @@ public sealed class ActivityMonitorTests : IDisposable
         var bytewise = Monitor();
         for (var i = 0; i < full.Length; i++) bytewise.OutputReceived(full.AsSpan(i, 1));
         Assert.Equal(_dir, bytewise.Snapshot().WorkingDirectory);
+    }
+
+    [Fact]
+    public void ExitMarkerIsReadBeforeCwdMarkerAndAcrossChunks()
+    {
+        var m = Monitor();
+        m.OutputReceived(Marker(_dir));
+        m.InputSent("false\r"u8);
+        var markers = Encoding.UTF8.GetBytes($"\x1b]7;exit:7\a\x1b]7;file://localhost/{_other}\a");
+        foreach (var b in markers) m.OutputReceived(new[] { b });
+        Assert.Equal(new ActivitySnapshot(false, null, _other, ExitCode: 7), m.Snapshot());
+
+        m.InputSent("true\r"u8);
+        Assert.Null(m.Snapshot().ExitCode);
+        Assert.True(m.Snapshot().CommandRunning);
+    }
+
+    [Fact]
+    public void ExitMarkerDoesNotReplaceCwdMarkerWhenBothAreInOneChunk()
+    {
+        var m = Monitor();
+        m.OutputReceived(Marker(_dir));
+        m.InputSent("false\r"u8);
+        m.OutputReceived(Encoding.UTF8.GetBytes($"\x1b]7;exit:3\a\x1b]7;file://localhost/{_other}\a"));
+        var state = m.Snapshot();
+        Assert.Equal(_other, state.WorkingDirectory);
+        Assert.Equal(3, state.ExitCode);
+    }
+
+    [Fact]
+    public void UserSubmissionIsTrackedInAnUnhookedShellEvenWhileInitialPendingStateIsSet()
+    {
+        var m = Monitor();
+        _transcript.Append("old output\n"u8);
+        _clock.Ms = 800;
+        Assert.True(m.Snapshot().Guessed);
+        var control = new SessionControl("s1", m, _transcript, _ => { }, () => { });
+
+        control.ForwardKeyboard("command\r"u8, () => false, () => { });
+        _transcript.Append("new output\n"u8);
+
+        Assert.True(m.Snapshot().CommandRunning);
+        Assert.Equal("new output", _transcript.CommandTail(5));
+        _clock.Ms = 1600;
+        Assert.True(m.Snapshot().Guessed);
+    }
+
+    [Fact]
+    public void NonHitchOsc7UpdatesCwdButDoesNotCompleteThePrompt()
+    {
+        var m = Monitor();
+        m.OutputReceived(Encoding.UTF8.GetBytes($"\x1b]7;file://fish-host{_dir}\a"));
+
+        Assert.True(m.Snapshot().CommandRunning);
+        Assert.Equal(_dir, m.Snapshot().WorkingDirectory);
+        Assert.False(m.HookedCommandPending);
     }
 
     [Fact]
@@ -148,6 +204,17 @@ public sealed class ActivityMonitorTests : IDisposable
         Assert.Equal("new output", _transcript.CommandTail(10));
         m.OutputReceived(Marker(_dir));
         Assert.False(m.Snapshot().CommandRunning);
+    }
+
+    [Fact]
+    public void CtrlOIsACommandSubmission()
+    {
+        var m = Monitor();
+        m.OutputReceived(Marker(_dir));
+
+        m.InputSent([(byte)15]);
+
+        Assert.True(m.Snapshot().CommandRunning);
     }
 
     [Fact]

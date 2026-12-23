@@ -48,6 +48,17 @@ internal static class ShellLauncher
                 WriteFile(bootstrap, BashBootstrap);
                 arguments = ["--rcfile", bootstrap, "-i"]; // bash wants long options before -i
             }
+            else if (name == "zsh")
+            {
+                var bootstrap = Path.Combine(sessionDirectory, "zsh");
+                SessionStore.CreatePrivateDirectory(bootstrap);
+                WriteFile(Path.Combine(bootstrap, ".zshenv"), ZshEnvBootstrap);
+                environment["ZDOTDIR"] = bootstrap;
+                var userZdotdir = Environment.GetEnvironmentVariable("ZDOTDIR");
+                environment["HITCH_USER_ZDOTDIR"] = userZdotdir ?? Environment.GetEnvironmentVariable("HOME") ?? "";
+                environment["HITCH_USER_ZDOTDIR_SET"] = userZdotdir is null ? "0" : "1";
+                arguments = ["-i"];
+            }
             else arguments = OperatingSystem.IsWindows() ? [] : ["-i"];
         }
         return new ShellLaunch(executable, arguments, workingDirectory, environment);
@@ -95,16 +106,61 @@ internal static class ShellLauncher
         __hitch_commands=("${PROMPT_COMMAND[@]-}")
         __hitch_tag='\[\e[32m\]#'$HITCH_SESSION'\[\e[0m\] '
         __hitch_prompt() {
-            local c
-            for c in "${__hitch_commands[@]}"; do eval "$c"; done
+            local __hitch_command __hitch_status=$?
+            for __hitch_command in "${__hitch_commands[@]}"; do
+                __hitch_restore_status() { return "$1"; }
+                if __hitch_restore_status "$__hitch_status"; then
+                    if eval "$__hitch_command"; then :; else :; fi
+                else
+                    if eval "$__hitch_command"; then :; else :; fi
+                fi
+            done
+            printf '\033]7;exit:%d\007' "$__hitch_status"
             printf '\033]7;file://localhost%s\007' "${PWD//%/%25}"
             [[ $PS1 == "$__hitch_tag"* ]] || PS1=$__hitch_tag$PS1
         }
         PROMPT_COMMAND=__hitch_prompt
         # An alias of the same name (upstream Hitch installs one) would make the definitions below a syntax error.
-        unalias hitch unhitch 2>/dev/null
+        unalias hitch unhitch 2>/dev/null || true
         hitch() { "$HITCH_EXE" "$@"; }
         unhitch() { hitch off; }
+        """;
+
+    // shortcut: a system zshenv that overwrites ZDOTDIR before user startup bypasses this shim; use a wrapper if that setup must be supported.
+    internal const string ZshEnvBootstrap = """
+        __hitch_user_zdotdir=$HITCH_USER_ZDOTDIR
+        __hitch_user_zdotdir_set=$HITCH_USER_ZDOTDIR_SET
+        unset HITCH_USER_ZDOTDIR HITCH_USER_ZDOTDIR_SET
+        if [[ $__hitch_user_zdotdir_set == 1 ]]; then ZDOTDIR=$__hitch_user_zdotdir; else unset ZDOTDIR; fi
+        [[ -r "$__hitch_user_zdotdir/.zshenv" ]] && source "$__hitch_user_zdotdir/.zshenv"
+        if (( ${+ZDOTDIR} )); then __hitch_user_zdotdir=$ZDOTDIR; __hitch_user_zdotdir_set=1
+        else __hitch_user_zdotdir=$HOME; __hitch_user_zdotdir_set=0; fi
+        if [[ $__hitch_user_zdotdir_set == 1 ]]; then ZDOTDIR=$__hitch_user_zdotdir; else unset ZDOTDIR; fi
+
+        function __hitch_emit_markers {
+            local __hitch_status=${1-$?}
+            printf '\033]7;exit:%d\007' "$__hitch_status"
+            printf '\033]7;file://localhost%s\007' "${PWD//%/%25}"
+            return 0
+        }
+        function __hitch_install_prompt_hook {
+            local __hitch_status=$?
+            local __hitch_hook
+            local -a __hitch_user_hooks
+            unfunction __hitch_install_prompt_hook
+            for __hitch_hook in "${precmd_functions[@]}"; do
+                [[ $__hitch_hook == __hitch_install_prompt_hook || $__hitch_hook == __hitch_emit_markers ]] || __hitch_user_hooks+=("$__hitch_hook")
+            done
+            precmd_functions=("${__hitch_user_hooks[@]}" __hitch_emit_markers)
+            unalias hitch unhitch 2>/dev/null || true
+            function hitch { "$HITCH_EXE" "$@" }
+            function unhitch { hitch off }
+            # The first marker precedes copied user hooks; later markers run after them via the appended last hook.
+            __hitch_emit_markers "$__hitch_status"
+            return 0
+        }
+        # shortcut: .zshrc may replace precmd_functions and discard this installer; Hitch then uses its existing completion guess.
+        precmd_functions+=(__hitch_install_prompt_hook)
         """;
 
     internal const string PowerShellBootstrap = """

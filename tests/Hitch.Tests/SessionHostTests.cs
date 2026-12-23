@@ -76,6 +76,32 @@ public sealed class SessionHostTests : IDisposable
     }
 
     [Fact]
+    public async Task UserHalfTypedLineIsProtectedFromAgentInput()
+    {
+        var host = StartHost();
+        var record = await WaitListeningAsync();
+        _terminal.Print("\u001b]7;file://localhost/\u0007");
+        for (var attempt = 0; attempt < 100 && (await ControlChannel.SendAsync(record.PipeName, new PipeRequest("status"))).CommandRunning; attempt++)
+            await Task.Delay(10);
+        _terminal.Keyboard.Add("echo HUMAN "u8.ToArray());
+        Assert.Equal("echo HUMAN ", await _terminal.NextInput());
+
+        var refused = await ControlChannel.SendAsync(record.PipeName, new PipeRequest("send-keys", ["echo agent"]));
+
+        Assert.False(refused.Ok);
+        Assert.Contains("half-typed line", refused.Message);
+        Assert.Empty(_terminal.Input);
+        _terminal.Keyboard.Add("\r"u8.ToArray());
+        Assert.Equal("\r", await _terminal.NextInput());
+        _terminal.Print("\u001b]7;file://localhost/\u0007");
+        var sent = await ControlChannel.SendAsync(record.PipeName, new PipeRequest("send-keys", ["echo agent"]));
+        Assert.True(sent.Ok);
+        Assert.Equal("echo agent", await _terminal.NextInput());
+        _terminal.Exit(0);
+        Assert.Equal(0, await host.WaitAsync(TimeSpan.FromSeconds(10)));
+    }
+
+    [Fact]
     public async Task EndOfInputStopsTheSession()
     {
         var host = StartHost();
@@ -153,6 +179,7 @@ public sealed class SessionHostTests : IDisposable
             _input.Add(bytes.ToArray());
         }
         public Foreground GetForeground() => default;
+        public bool ShouldSkipInputTracking(bool hookedCommandPending) => hookedCommandPending;
         public void Stop() { Interlocked.Increment(ref _stopCalls); Exit(0); }
         public void Dispose() => Disposed = true;
 

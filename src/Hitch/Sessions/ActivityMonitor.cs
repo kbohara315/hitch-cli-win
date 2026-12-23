@@ -2,7 +2,7 @@ using Hitch.Terminals;
 
 namespace Hitch.Sessions;
 
-internal readonly record struct ActivitySnapshot(bool CommandRunning, string? ActiveCommand, string WorkingDirectory, bool Guessed = false);
+internal readonly record struct ActivitySnapshot(bool CommandRunning, string? ActiveCommand, string WorkingDirectory, bool Guessed = false, int? ExitCode = null);
 
 /// <summary>Sole owner of "is a command running, and where". Fed by the byte streams, computed on demand. Thread-safe.</summary>
 internal sealed class ActivityMonitor(string workingDirectory, Func<Foreground> foreground, Transcript transcript, TimeProvider? clock = null)
@@ -16,6 +16,7 @@ internal sealed class ActivityMonitor(string workingDirectory, Func<Foreground> 
     private string _cwd = workingDirectory;
     private bool _pending = true;
     private bool _hooked;
+    private int? _exitCode;
     private long _submittedAt = (clock ?? TimeProvider.System).GetTimestamp();
     private byte[]? _carry; // start of a marker cut across chunks
     private int _carryLength;
@@ -23,15 +24,18 @@ internal sealed class ActivityMonitor(string workingDirectory, Func<Foreground> 
     /// <summary>Call before forwarding input to the shell, from the keyboard or an agent.</summary>
     public void InputSent(ReadOnlySpan<byte> bytes)
     {
-        if (bytes.IndexOfAny((byte)'\r', (byte)'\n') < 0) return;
+        if (bytes.IndexOfAny((byte)'\r', (byte)'\n', (byte)15) < 0) return;
         var wasRunning = Snapshot().CommandRunning;
         lock (_gate)
         {
             _pending = true;
+            _exitCode = null;
             _submittedAt = _clock.GetTimestamp();
         }
         if (!wasRunning) transcript.MarkCommandStart();
     }
+
+    public bool HookedCommandPending { get { lock (_gate) return _hooked && _pending; } }
 
     /// <summary>Call for each output chunk, after Transcript.Append.</summary>
     public void OutputReceived(ReadOnlySpan<byte> bytes)
@@ -48,15 +52,16 @@ internal sealed class ActivityMonitor(string workingDirectory, Func<Foreground> 
     {
         var f = foreground();
         bool pending, hooked;
+        int? exitCode;
         long submitted;
         string cwd;
         lock (_gate)
         {
-            pending = _pending; hooked = _hooked; submitted = _submittedAt; cwd = _cwd;
+            pending = _pending; hooked = _hooked; submitted = _submittedAt; cwd = _cwd; exitCode = _exitCode;
         }
         cwd = f.WorkingDirectory ?? cwd;
         if (f.Command != null) return new(true, f.Command, cwd);
-        if (!pending) return new(false, null, cwd);
+        if (!pending) return new(false, null, cwd, ExitCode: exitCode);
         if (f.Authoritative && !hooked && _clock.GetElapsedTime(submitted) >= NoHookGrace) return new(false, null, cwd, Guessed: true);
         return new(true, hooked ? "shell command" : "shell input", cwd);
     }
@@ -107,19 +112,16 @@ internal sealed class ActivityMonitor(string workingDirectory, Func<Foreground> 
         }
 
         var pos = 0;
-        var found = false;
-        ReadOnlySpan<byte> last = default;
         while (pos < bytes.Length)
         {
             var idx = bytes[pos..].IndexOf(Prefix);
             if (idx < 0) break;
             var s = pos + idx;
             var status = Parse(bytes[s..], out var end, out var payload);
-            if (status == Status.Complete) { pos = s + end; last = payload; found = true; }
+            if (status == Status.Complete) { pos = s + end; Marker(payload); }
             else if (status == Status.Incomplete) { pos = s; break; }
             else pos = s + 1;
         }
-        if (found) Marker(last); // only the last marker of a chunk counts for the cwd
         if (pos < bytes.Length && Parse(bytes[pos..], out _, out _) == Status.Incomplete && bytes[pos] == 0x1B) { Keep(bytes[pos..]); return; }
         var tail = bytes[Math.Min(pos, bytes.Length)..];
         for (var k = Math.Min(3, tail.Length); k > 0; k--)
@@ -136,9 +138,17 @@ internal sealed class ActivityMonitor(string workingDirectory, Func<Foreground> 
 
     private void Marker(ReadOnlySpan<byte> payload)
     {
+        if (payload.StartsWith("exit:"u8))
+        {
+            if (int.TryParse(System.Text.Encoding.ASCII.GetString(payload[5..]), System.Globalization.NumberStyles.AllowLeadingSign,
+                    System.Globalization.CultureInfo.InvariantCulture, out var exitCode))
+                _exitCode = exitCode;
+            return;
+        }
+        if (ParsePath(payload) is { } path) _cwd = path;
+        if (!payload.StartsWith("file://localhost/"u8)) return;
         _pending = false;
         _hooked = true;
-        if (ParsePath(payload) is { } path) _cwd = path;
     }
 
     private static string? ParsePath(ReadOnlySpan<byte> payload)

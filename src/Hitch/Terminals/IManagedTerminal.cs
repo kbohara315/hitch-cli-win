@@ -41,6 +41,9 @@ internal interface IManagedTerminal : IDisposable
     /// <summary>On-demand and cheap; never called on a timer.</summary>
     Foreground GetForeground();
 
+    /// <summary>Whether user keystrokes are going to a foreground program rather than a shell line.</summary>
+    bool ShouldSkipInputTracking(bool hookedCommandPending);
+
     /// <summary>Ends the shell and its descendants with bounded escalation. Idempotent; returns when Exited has completed (at most ~3 s).</summary>
     void Stop();
 }

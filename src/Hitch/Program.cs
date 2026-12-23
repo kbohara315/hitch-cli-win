@@ -51,13 +51,14 @@ internal static class Program
             CommandKind.Context => await ContextAsync(invocation.Arguments),
             CommandKind.Capture => await CaptureAsync(invocation.Arguments),
             CommandKind.SendKeys => await SendKeysAsync(invocation.Arguments),
+            CommandKind.Run => await RunCommandAsync(invocation.Arguments),
             CommandKind.Kill => await KillAsync(invocation.Arguments),
             CommandKind.Setup => await SetupAsync(invocation.Arguments),
             _ => Unknown((invocation.Command ?? "").ToLowerInvariant())
         };
     }
 
-    internal enum CommandKind { Start, Help, Version, Skill, Stop, Status, Context, Capture, SendKeys, Kill, Setup, Unknown }
+    internal enum CommandKind { Start, Help, Version, Skill, Stop, Status, Context, Capture, SendKeys, Run, Kill, Setup, Unknown }
 
     internal sealed record Invocation(CommandKind Kind, string? Command, string[] Arguments, string? ShellPath);
 
@@ -83,6 +84,7 @@ internal static class Program
             "context" => CommandKind.Context,
             "capture" => CommandKind.Capture,
             "send-keys" => CommandKind.SendKeys,
+            "run" => CommandKind.Run,
             "kill" => CommandKind.Kill,
             "setup" => CommandKind.Setup,
             _ => CommandKind.Unknown
@@ -146,12 +148,9 @@ internal static class Program
         {
             return PrintResponse(await ControlChannel.SendAsync(currentPipe, new PipeRequest("status")), status: true);
         }
-        var record = ResolveSession(id);
+        var record = await ResolveSessionAsync(id, "hitch status ID");
         if (record is null)
-        {
-            PrintSessions();
             return 1;
-        }
         return PrintResponse(await ControlChannel.SendAsync(record.PipeName, new PipeRequest("status")), status: true);
     }
 
@@ -183,7 +182,7 @@ internal static class Program
             }
             return 0;
         }
-        var record = ResolveSession(id);
+        var record = await ResolveSessionAsync(id, "hitch context ID");
         if (record is null)
             return 1;
         return PrintResponse(await ControlChannel.SendAsync(record.PipeName, new PipeRequest("context", Tail: ClampTail(tailValue, 80))));
@@ -192,7 +191,7 @@ internal static class Program
     private static async Task<int> CaptureAsync(string[] args)
     {
         var (target, tailValue) = ParseIdAndTail(args);
-        var record = ResolveSession(target);
+        var record = await ResolveSessionAsync(target, "hitch capture -t ID");
         if (record is null)
             return 1;
         var response = await ControlChannel.SendAsync(record.PipeName, new PipeRequest("capture", Tail: ClampTail(tailValue, 80)));
@@ -211,7 +210,12 @@ internal static class Program
             Console.Error.WriteLine(parsed.Error);
             return 2;
         }
-        var record = ResolveSession(parsed.Target);
+        if (parsed.Wait is not null && !parsed.Force && HasMultipleSubmissions(parsed.Keys))
+        {
+            Console.Error.WriteLine("hitch: send-keys --wait accepts one submission; send one line at a time or join commands with ';' or '&&'.");
+            return 2;
+        }
+        var record = await ResolveSessionAsync(parsed.Target, "hitch send-keys -t ID -- <text-or-keys...>");
         if (record is null)
             return 1;
         if (parsed.Wait is { } seconds)
@@ -237,22 +241,109 @@ internal static class Program
             Console.Error.WriteLine(response.Message ?? "Input failed.");
             return 1;
         }
-        if (!string.IsNullOrWhiteSpace(response.Output))
+        PrintWaitResult(record, outcome, response, seconds, args.Tail);
+        return outcome == WaitOutcome.NotInterrupted ? 1 : 0;
+    }
+
+    internal static bool HasMultipleSubmissions(string[] keys)
+    {
+        var bytes = KeyEncoder.Encode(keys);
+        var count = bytes.Count(value => value is (byte)'\r' or (byte)'\n' or 15);
+        return count > 1 || bytes.Select((value, index) => (value, index))
+            .Any(item => (item.value is (byte)'\r' or (byte)'\n' or 15) && item.index != bytes.Length - 1);
+    }
+
+    internal sealed record RunArgs(string? Target, int Wait, int Tail, string? Command, string? Error);
+
+    internal static RunArgs ParseRun(string[] args)
+    {
+        const string usage = "Usage: hitch run [-t ID] [--wait SECONDS] [--tail N] [--] <command...>";
+        string? target = null;
+        var wait = 60;
+        var tail = 100;
+        var index = 0;
+        for (; index < args.Length; index++)
         {
-            if (response.Output.AsSpan().Count('\n') + 1 >= args.Tail)
-                Console.WriteLine($"[hitch] last {args.Tail} lines; use --tail for more");
-            Console.WriteLine(response.Output);
+            var arg = args[index];
+            if (arg == "--") { index++; break; }
+            if (arg is "-t" or "--target" or "--wait" or "--tail")
+            {
+                if (index + 1 >= args.Length)
+                    return new RunArgs(null, wait, tail, null, $"hitch: option '{arg}' needs a value. {usage}");
+                var value = args[++index];
+                if (arg is "-t" or "--target") target = value;
+                else if (arg == "--wait")
+                {
+                    if (!int.TryParse(value, out wait) || wait < 1)
+                        return new RunArgs(null, 60, tail, null, "hitch: --wait needs a number of seconds.");
+                    wait = Math.Min(wait, 3600);
+                }
+                else
+                {
+                    if (!int.TryParse(value, out tail))
+                        return new RunArgs(null, wait, 100, null, "hitch: --tail needs a number.");
+                    tail = Math.Clamp(tail, 1, 1000);
+                }
+            }
+            else if (arg.StartsWith("-", StringComparison.Ordinal))
+                return new RunArgs(null, wait, tail, null, $"hitch: unknown option '{arg}'. Options go before the command. {usage}");
+            else break;
         }
-        Console.WriteLine("[hitch] " + outcome switch
+        var command = string.Join(' ', args[index..]);
+        if (command.Any(character => char.IsControl(character) && character != '\t'))
+            return new RunArgs(target, wait, tail, command,
+                "hitch: run rejects control characters except Tab; join commands with ';' or '&&', or use a script file.");
+        return new RunArgs(target, wait, tail, command, string.IsNullOrWhiteSpace(command)
+            ? $"hitch: command is required. {usage}" : null);
+    }
+
+    private static async Task<int> RunCommandAsync(string[] args)
+    {
+        var parsed = ParseRun(args);
+        if (parsed.Error is not null)
+        {
+            Console.Error.WriteLine(parsed.Error);
+            return 2;
+        }
+        var record = await ResolveSessionAsync(parsed.Target, "hitch run -t ID --wait 60 -- <command...>");
+        if (record is null) return 1;
+        // A single raw string keeps command words such as "Enter" literal; CR submits it without key-name decoding.
+        var wait = new CommandWait(request => ControlChannel.SendAsync(record.PipeName, request));
+        var (outcome, response) = await wait.RunAsync([parsed.Command + "\r"], force: false, parsed.Tail,
+            TimeSpan.FromSeconds(parsed.Wait));
+        if (!response.Ok)
+        {
+            Console.Error.WriteLine(response.Message ?? "Input failed.");
+            return 1;
+        }
+        PrintWaitResult(record, outcome, response, parsed.Wait, parsed.Tail);
+        return 0;
+    }
+
+    private static int PrintWaitResult(SessionRecord record, WaitOutcome outcome, PipeResponse response, int seconds, int tail)
+    {
+        if (!string.IsNullOrWhiteSpace(response.Output))
+            Console.WriteLine(response.Output);
+        var summary = outcome switch
         {
             WaitOutcome.Finished => "finished",
             WaitOutcome.LooksFinished => "looks finished (this shell does not report its prompt)",
             WaitOutcome.MaybeWaitingForInput => "still running, may be waiting for input",
             WaitOutcome.NotInterrupted => $"still running {seconds}s after C-c; the rest was not sent",
+            WaitOutcome.TypedNotSubmitted => "typed, not submitted",
             _ => $"still running after {seconds}s"
-        });
+        };
+        if (response.ExitCode is { } exitCode && outcome is WaitOutcome.Finished or WaitOutcome.LooksFinished)
+            summary += $", exit {exitCode}";
+        if (!string.IsNullOrWhiteSpace(response.Output) && ContextTailHint(tail) is { } largerTail
+            && response.Output.AsSpan().Count('\n') + 1 >= tail)
+            summary += $"; output limited to last {tail} lines, read with `hitch context {record.Id} --tail {largerTail}`";
+        var directory = string.IsNullOrWhiteSpace(response.WorkingDirectory) ? record.WorkingDirectory : response.WorkingDirectory;
+        Console.WriteLine($"[hitch] {summary} · session {record.Id} · {directory}");
         return outcome == WaitOutcome.NotInterrupted ? 1 : 0;
     }
+
+    internal static int? ContextTailHint(int tail) => tail >= 1000 ? null : (int)Math.Min((long)tail * 4, 1000);
 
     internal sealed record SendKeysArgs(string? Target, bool Force, int Tail, string[] Keys, string? Error, int? Wait = null);
 
@@ -318,7 +409,7 @@ internal static class Program
     private static async Task<int> KillAsync(string[] args)
     {
         var id = args.FirstOrDefault(argument => !argument.StartsWith('-'));
-        var record = ResolveSession(id);
+        var record = await ResolveSessionAsync(id, "hitch kill ID");
         if (record is null)
             return 1;
         return PrintResponse(await ControlChannel.SendAsync(record.PipeName, new PipeRequest("stop")));
@@ -343,7 +434,7 @@ internal static class Program
         return 0;
     }
 
-    private static SessionRecord? ResolveSession(string? id)
+    private static async Task<SessionRecord?> ResolveSessionAsync(string? id, string nextCommand)
     {
         if (string.IsNullOrWhiteSpace(id))
         {
@@ -351,7 +442,24 @@ internal static class Program
             if (sessions.Count == 1)
                 return sessions[0];
             if (sessions.Count > 1)
-                Console.Error.WriteLine("More than one shared session is live; specify its session ID.");
+            {
+                Console.Error.WriteLine("More than one shared session is live; specify its session ID:");
+                foreach (var session in sessions)
+                {
+                    try
+                    {
+                        var status = await ControlChannel.SendAsync(session.PipeName, new PipeRequest("status"));
+                        var state = status.Ok ? (status.CommandRunning ? "running" : "idle") : "unreachable";
+                        Console.Error.WriteLine($"session {session.Id} · {status.WorkingDirectory ?? session.WorkingDirectory} · {state}");
+                    }
+                    catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or TimeoutException
+                                                     or System.ComponentModel.Win32Exception or InvalidOperationException)
+                    {
+                        Console.Error.WriteLine($"session {session.Id} · {session.WorkingDirectory} · unreachable");
+                    }
+                }
+                Console.Error.WriteLine($"Next: {nextCommand}");
+            }
             else
                 Console.Error.WriteLine("No shared session is running.");
             return null;
@@ -361,19 +469,6 @@ internal static class Program
         if (record is null)
             Console.Error.WriteLine($"No live session matches '{id}'.");
         return record;
-    }
-
-    private static void PrintSessions()
-    {
-        var sessions = Store.ListLive();
-        if (sessions.Count == 0)
-        {
-            Console.WriteLine("No shared sessions are running.");
-            return;
-        }
-        Console.WriteLine("SESSION ID                         SHELL          DIRECTORY");
-        foreach (var session in sessions)
-            Console.WriteLine($"{session.Id,-34} {Path.GetFileName(session.Shell),-14} {session.WorkingDirectory}");
     }
 
     private static int PrintResponse(PipeResponse response, bool status = false)
@@ -418,6 +513,7 @@ internal static class Program
         Console.WriteLine("  hitch context [SESSION-ID]      Show current directory, process state, and recent output");
         Console.WriteLine("  hitch capture -t SESSION-ID     Print recent transcript output");
         Console.WriteLine("  hitch send-keys -t ID [--wait SECONDS] [--force] [--tail N] KEYS  Send text or keys; --wait prints the new output");
+        Console.WriteLine("  hitch run [-t ID] [--wait SECONDS] [--tail N] [--] COMMAND...  Run a command in a shared session");
         Console.WriteLine("  hitch kill SESSION-ID           End a managed shell session");
         Console.WriteLine("  hitch setup [--yes]             Install shell integration (PowerShell/CMD on Windows, Bash/Zsh on Linux and macOS)");
         Console.WriteLine("  hitch setup skill               Install the agent skill for Claude Code, Codex and OpenCode");

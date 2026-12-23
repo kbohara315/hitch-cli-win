@@ -12,6 +12,7 @@ namespace Hitch.Terminals;
 internal sealed unsafe class UnixTerminal : IManagedTerminal
 {
     private const int TermiosBytes = 128;
+    internal static int LocalFlagsOffset => IsMac ? 24 : 12;
 
     private readonly int _pid;
     private int _master;
@@ -351,6 +352,24 @@ internal sealed unsafe class UnixTerminal : IManagedTerminal
             return new(ProcessName(pg), cwd, false);
         }
         catch { return new(null, null, false); }
+    }
+
+    public bool ShouldSkipInputTracking(bool hookedCommandPending)
+    {
+        // shortcut: foreground-group plus ICANON is a heuristic; canonical programs can consume Ctrl+D, and raw-mode exits can leave typeahead.
+        try
+        {
+            int fd = _master;
+            if (_ended || fd < 0) return false;
+            int pg = tcgetpgrp(fd);
+            if (pg <= 0) return false;
+            byte* attributes = stackalloc byte[TermiosBytes];
+            if (tcgetattr(fd, attributes) != 0) return false;
+            ulong localFlags = IsMac ? *(ulong*)(attributes + LocalFlagsOffset) : *(uint*)(attributes + LocalFlagsOffset);
+            ulong canonical = IsMac ? 0x100u : 0x2u;
+            return (localFlags & canonical) == 0 && pg != _pid;
+        }
+        catch { return false; }
     }
 
     private string? ShellCwd()

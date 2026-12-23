@@ -627,6 +627,9 @@ internal sealed unsafe class WindowsConPty : IManagedTerminal
         return new Foreground(WindowsTerminal.FindForegroundCommand((uint)_processId), null, false);
     }
 
+    // shortcut: ConPTY does not expose foreground-group/line-discipline state cheaply, so typeahead may be mistaken for program input.
+    public bool ShouldSkipInputTracking(bool hookedCommandPending) => hookedCommandPending;
+
     public void Stop()
     {
         if (_exited.Task.IsCompleted)

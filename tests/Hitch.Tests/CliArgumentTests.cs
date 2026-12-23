@@ -1,4 +1,6 @@
 using System.Diagnostics;
+using System.Net.Sockets;
+using Hitch.Protocol;
 using Hitch.Sessions;
 using Xunit;
 
@@ -12,16 +14,25 @@ public sealed class CliArgumentTests
         var root = Path.Combine(Path.GetTempPath(), "hitch-tests-" + Guid.NewGuid().ToString("N"));
         var store = new SessionStore(root);
         var start = new DateTimeOffset(Process.GetCurrentProcess().StartTime.ToUniversalTime());
-        var record = new SessionRecord("10", Environment.ProcessId, "bash", root, "hitch-10", start);
+        using var listener = OperatingSystem.IsWindows() ? null : new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
         try
         {
+            if (listener is not null)
+            {
+                Directory.CreateDirectory(store.SessionDirectory("10"));
+                listener.Bind(new UnixDomainSocketEndPoint(ControlChannel.AddressFor("10", store.SessionDirectory("10"))));
+                listener.Listen(1);
+            }
+            var pipeName = listener is null ? "hitch-10" : ControlChannel.AddressFor("10", store.SessionDirectory("10"));
+            var record = new SessionRecord("10", Environment.ProcessId, "bash", root, pipeName, start);
             store.Save(record);
             Assert.Null(store.Find("1"));
             Assert.Equal(record, store.Find("10"));
+            store.Delete(record.Id);
         }
         finally
         {
-            store.Delete(record.Id);
+            if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
         }
     }
 
@@ -73,5 +84,68 @@ public sealed class CliArgumentTests
         Assert.Equal(80, Program.ClampTail(null, 80));
         Assert.Equal(1, Program.ClampTail("0", 80));
         Assert.Equal(1000, Program.ClampTail("5000", 80));
+    }
+
+    [Fact]
+    public void RunParsesOptionsBeforeLiteralCommandAndUsesDefaults()
+    {
+        var parsed = Program.ParseRun(["--tail", "12", "-t", "2", "--wait", "99999", "--", "Enter", "--force"]);
+        Assert.Null(parsed.Error);
+        Assert.Equal(("2", 3600, 12, "Enter --force"), (parsed.Target, parsed.Wait, parsed.Tail, parsed.Command));
+        Assert.Equal((null, 60, 100, "npm test"), (Program.ParseRun(["npm", "test"]).Target,
+            Program.ParseRun(["npm", "test"]).Wait, Program.ParseRun(["npm", "test"]).Tail, Program.ParseRun(["npm", "test"]).Command));
+    }
+
+    [Fact]
+    public void RunRejectsEmptyCommandAndUnknownOrLateOptions()
+    {
+        Assert.NotNull(Program.ParseRun(["-t", "1"]).Error);
+        Assert.Contains("--force", Program.ParseRun(["--force", "npm", "test"]).Error, StringComparison.Ordinal);
+        Assert.Contains("--tail", Program.ParseRun(["npm", "--tail", "5"]).Command, StringComparison.Ordinal);
+        Assert.NotNull(Program.ParseRun(["--wait", "0", "npm"]).Error);
+    }
+
+    [Theory]
+    [InlineData("true\nfalse")]
+    [InlineData("true\rfalse")]
+    [InlineData("true\u000f false")]
+    [InlineData("true\u001b false")]
+    public void RunRejectsMultilineCommands(string command)
+    {
+        var parsed = Program.ParseRun(["-t", "1", command]);
+        Assert.Contains("join commands with ';' or '&&'", parsed.Error, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void RunAllowsTabButRejectsOtherControlCharacters()
+    {
+        Assert.Null(Program.ParseRun(["-t", "1", "printf\tok"]).Error);
+        Assert.NotNull(Program.ParseRun(["-t", "1", "printf\u0001ok"]).Error);
+    }
+
+    [Theory]
+    [InlineData(20, 80)]
+    [InlineData(300, 1000)]
+    [InlineData(1000, null)]
+    public void TailHintSuggestsMoreOrOmitsCommandAtMaximum(int tail, int? expected)
+    {
+        Assert.Equal(expected, Program.ContextTailHint(tail));
+    }
+
+    [Fact]
+    public void DetectsMultipleOrNonFinalSubmissions()
+    {
+        Assert.True(Program.HasMultipleSubmissions(["first", "Enter", "second"]));
+        Assert.True(Program.HasMultipleSubmissions(["first\r\nsecond"]));
+        Assert.True(Program.HasMultipleSubmissions(["first", "Enter", "second", "Enter"]));
+        Assert.True(Program.HasMultipleSubmissions(["first", "C-o", "second"]));
+    }
+
+    [Fact]
+    public void AllowsSingleFinalSubmissionOrTypedInput()
+    {
+        Assert.False(Program.HasMultipleSubmissions(["first", "Enter"]));
+        Assert.False(Program.HasMultipleSubmissions(["first"]));
+        Assert.False(Program.HasMultipleSubmissions(["first", "C-o"]));
     }
 }

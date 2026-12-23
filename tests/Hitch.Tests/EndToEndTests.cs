@@ -101,6 +101,24 @@ public sealed class EndToEndTests : IDisposable
         Assert.True(sent.Code == 0, sent.Output);
         await WaitForAsync(() => Screen.Contains("MARK42", StringComparison.Ordinal), "the command's output");
 
+        var multiline = await CliAsync("run", "-t", "1", "true\nfor i in 1; do read -t 3; done; false");
+        Assert.Equal(2, multiline.Code);
+        Assert.Contains("join commands with ';' or '&&'", multiline.Output, StringComparison.Ordinal);
+
+        var multilineKeys = await CliAsync("send-keys", "-t", "1", "--wait", "1", "echo first\nfalse");
+        Assert.Equal(2, multilineKeys.Code);
+        Assert.Contains("send one line at a time", multilineKeys.Output, StringComparison.Ordinal);
+
+        var run = await CliAsync("run", "-t", "1", "--tail", "20", "--", "printf", "'%s\\n'", "Enter");
+        Assert.Equal(0, run.Code);
+        Assert.Contains("Enter", run.Output, StringComparison.Ordinal);
+        Assert.Contains("[hitch] finished", run.Output, StringComparison.Ordinal);
+        Assert.Contains("· session 1 · ", run.Output, StringComparison.Ordinal);
+
+        var changedDirectory = await CliAsync("run", "-t", "1", "--", "cd", "/tmp");
+        Assert.Equal(0, changedDirectory.Code);
+        Assert.Contains("· session 1 · /tmp", changedDirectory.Output, StringComparison.Ordinal);
+
         // While a command runs, plain input is refused; Ctrl+C is not.
         Assert.Equal(0, (await CliAsync("send-keys", "-t", "1", "sleep 30", "Enter")).Code);
         await WaitUntilStatusAsync("True");

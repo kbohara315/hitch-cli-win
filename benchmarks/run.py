@@ -1,13 +1,15 @@
 #!/usr/bin/env python3
 """Compare Hitch executables on Linux/macOS: startup, idle memory/CPU, latency, throughput.
 
-usage: run.py [--rounds N] [--idle SECONDS] [--no-throughput] EXE [EXE ...]
+usage: run.py [--rounds N] [--idle SECONDS] [--no-throughput] [--no-wait-cpu] EXE [EXE ...]
 
 Every run uses a private temporary HOME and XDG_RUNTIME_DIR, so user sessions are never
 touched. Variants are interleaved (round-robin) and the table shows medians.
 Memory is PSS on Linux and RSS (ps) elsewhere, summed over the hitch processes of the session.
+Wait rows use `send-keys --wait`: wall time and reply bytes of `true`, and CPU seconds of the
+session host (Linux only, n/a elsewhere) and the waiting client while a `sleep 10` runs.
 """
-import argparse, fcntl, json, os, pty, select, shutil, signal, statistics as S
+import argparse, fcntl, json, os, pty, resource, select, shutil, signal, statistics as S
 import struct, subprocess, sys, tempfile, termios, time
 
 LINUX = sys.platform.startswith("linux")
@@ -15,6 +17,12 @@ LINUX = sys.platform.startswith("linux")
 
 def ms(t0):
     return (time.perf_counter() - t0) * 1000
+
+
+def med(values):
+    """Median of the non-None values, rounded to 2 decimals; "n/a" when every run skipped the metric."""
+    values = [v for v in values if v is not None]
+    return round(S.median(values), 2) if values else "n/a"
 
 
 class Run:
@@ -103,7 +111,34 @@ class Run:
                 pass
         return total
 
-    def measure(self, idle, throughput):
+    def drain(self):
+        while select.select([self.fd], [], [], .05)[0]:
+            try:
+                os.read(self.fd, 65536)
+            except OSError:
+                break
+
+    def session_id(self):
+        _, r = self.cli("status")
+        if r.returncode:
+            raise SystemExit(f"{self.exe}: status failed: {r.stderr.decode()[-300:]}")
+        return next(l.split()[1] for l in r.stdout.decode().splitlines() if l.startswith("session:"))
+
+    def wait_cli(self, sid, text):
+        """Run `send-keys --wait` in the session; return (wall ms, reply bytes, client CPU s)."""
+        before = resource.getrusage(resource.RUSAGE_CHILDREN)
+        t = time.perf_counter()
+        r = subprocess.run([self.exe, "send-keys", "-t", sid, "--wait", "30", text, "Enter"],
+                           env=self.env, capture_output=True, timeout=60)
+        wall = ms(t)
+        after = resource.getrusage(resource.RUSAGE_CHILDREN)  # only this client is reaped in the window
+        if r.returncode:
+            raise SystemExit(f"{self.exe}: send-keys --wait failed: {r.stderr.decode()[-300:]}")
+        self.drain()
+        cpu = (after.ru_utime + after.ru_stime) - (before.ru_utime + before.ru_stime)
+        return wall, len(r.stdout), cpu
+
+    def measure(self, idle, throughput, wait_cpu):
         R = {"start_ms": round(self.start())}
         time.sleep(3)
         R["idle_mem_mb"] = round(self.mem(), 1)
@@ -124,6 +159,15 @@ class Run:
         time.sleep(1.2)
         R["echo_ms_p50"] = round(S.median(lat), 2)
         R["context_ms"] = round(S.median(self.cli("context", "1")[0] for _ in range(5)), 1)
+        self.drain()
+        sid = self.session_id()
+        waits = [self.wait_cli(sid, "true") for _ in range(8)]
+        R["wait_ms_p50"] = round(S.median(w[0] for w in waits), 1)
+        R["wait_reply_bytes"] = int(S.median(w[1] for w in waits))
+        if wait_cpu:
+            before = self.cpu() if LINUX else 0
+            R["wait_client_cpu_s"] = round(self.wait_cli(sid, "sleep 10")[2], 2)
+            R["wait_host_cpu_s"] = round(self.cpu() - before, 2) if LINUX else None
         if throughput:
             big = self.home + "/big"
             line = b"\x1b[32minfo\x1b[0m 2026-12-22 request served path=/api/v1/items/%06d status=200 dur=12ms\n"
@@ -168,6 +212,7 @@ def main():
     ap.add_argument("--idle", type=int, default=10, help="seconds of idle CPU sampling")
     ap.add_argument("--version-runs", type=int, default=30)
     ap.add_argument("--no-throughput", action="store_true")
+    ap.add_argument("--no-wait-cpu", action="store_true", help="skip the 10-second wait CPU test")
     a = ap.parse_args()
     names = [os.path.relpath(e) if len(os.path.relpath(e)) < len(e) else e for e in a.exes]
 
@@ -183,7 +228,7 @@ def main():
         for e in a.exes:
             run = Run(e)
             try:
-                res[e].append(run.measure(a.idle, not a.no_throughput))
+                res[e].append(run.measure(a.idle, not a.no_throughput, not a.no_wait_cpu))
             finally:
                 run.close()
             print(f"round {r + 1}/{a.rounds} {e}: {json.dumps(res[e][-1])}", file=sys.stderr)
@@ -191,7 +236,7 @@ def main():
     rows = {"size_kb": lambda e: os.path.getsize(e) // 1024,
             "version_ms": lambda e: round(S.median(ver[e][1:]), 1)}
     for k in res[a.exes[0]][0]:
-        rows[k] = lambda e, k=k: round(S.median(x[k] for x in res[e]), 2)
+        rows[k] = lambda e, k=k: med(x[k] for x in res[e])
     w = max(len(n) for n in names) + 2
     print(f"{'metric':<22}" + "".join(f"{n:>{w}}" for n in names))
     for k, f in rows.items():

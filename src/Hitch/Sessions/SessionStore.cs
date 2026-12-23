@@ -1,5 +1,7 @@
 using System.Diagnostics;
+using System.Net.Sockets;
 using System.Text.Json;
+using Hitch.Protocol;
 
 namespace Hitch.Sessions;
 
@@ -58,8 +60,10 @@ public sealed class SessionStore
         File.Move(temporary, path, overwrite: true);
     }
 
-    /// <summary>Live sessions by start time. Prunes dead hosts and abandoned startups on the way.</summary>
-    public IReadOnlyList<SessionRecord> ListLive()
+    /// <summary>Live sessions by start time. Never deletes anything: a read command must not destroy a session.</summary>
+    public IReadOnlyList<SessionRecord> ListLive() => Scan(prune: false);
+
+    private List<SessionRecord> Scan(bool prune)
     {
         var live = new List<SessionRecord>();
         if (!Directory.Exists(_root))
@@ -67,24 +71,29 @@ public sealed class SessionStore
         foreach (var directory in Directory.EnumerateDirectories(_root))
         {
             var path = Path.Combine(directory, "session.json");
-            SessionRecord? record = null;
+            SessionRecord? record;
             try
             {
                 record = JsonSerializer.Deserialize(File.ReadAllBytes(path), SessionStoreJsonContext.Default.SessionRecord);
             }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or JsonException)
             {
-                // Missing or half-written: an interrupted startup is pruned only after the grace period,
-                // so another host can finish initialising.
+                record = null;
+            }
+
+            if (record is null)
+            {
+                // Missing, half-written or null: an interrupted startup is pruned only after the grace period,
+                // so another host can finish initialising, and only by AllocateId (never by a read).
                 var written = File.Exists(path) ? File.GetLastWriteTimeUtc(path) : Directory.GetLastWriteTimeUtc(directory);
-                if (IsPastStartupGracePeriod(written, DateTime.UtcNow))
+                if (prune && IsPastStartupGracePeriod(written, DateTime.UtcNow))
                     TryDeleteDirectory(directory);
                 continue;
             }
 
-            if (record is not null && IsSameRunningProcess(record))
+            if (IsLive(record, directory))
                 live.Add(record);
-            else
+            else if (prune)
                 TryDeleteDirectory(directory);
         }
 
@@ -105,7 +114,7 @@ public sealed class SessionStore
     public string AllocateId()
     {
         CreatePrivateDirectory(_root);
-        _ = ListLive(); // prunes confirmed stale sessions before their ids are reused
+        _ = Scan(prune: true); // prunes confirmed stale sessions before their ids are reused
         for (var number = 1; ; number++)
         {
             var id = number.ToString();
@@ -124,6 +133,47 @@ public sealed class SessionStore
 
     internal static bool IsPastStartupGracePeriod(DateTime lastWriteUtc, DateTime nowUtc) =>
         lastWriteUtc < nowUtc - IncompleteRecordGracePeriod;
+
+    // On Unix a failed probe alone is not proof of death: macOS/BSD return ECONNREFUSED on a full
+    // listen backlog, so a busy live host still passes the PID check (which a PID namespace cannot see).
+    // Probe the session's own directory, not the recorded path, which may be from a different mount.
+    private static bool IsLive(SessionRecord record, string sessionDirectory) =>
+        OperatingSystem.IsWindows()
+            ? IsSameRunningProcess(record)
+            : IsSocketListening(Path.Combine(sessionDirectory, "control.sock")) || IsSameRunningProcess(record);
+
+    // A probe never hangs and never treats an inconclusive failure as death: only a missing socket
+    // or a refused connect proves the host is gone. Permission errors (e.g. a sandbox) stay alive.
+    private static bool IsSocketListening(string address)
+    {
+        try
+        {
+            _ = File.GetAttributes(address);
+        }
+        catch (Exception exception) when (exception is FileNotFoundException or DirectoryNotFoundException)
+        {
+            return false;
+        }
+        catch (Exception)
+        {
+            return true; // Cannot even inspect the socket (e.g. sandbox): keep the session.
+        }
+        try
+        {
+            using var socket = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
+            using var limit = new CancellationTokenSource(ControlChannel.ConnectTimeoutMs);
+            socket.ConnectAsync(new UnixDomainSocketEndPoint(address), limit.Token).AsTask().GetAwaiter().GetResult();
+            return true;
+        }
+        catch (SocketException exception) when (exception.SocketErrorCode == SocketError.ConnectionRefused)
+        {
+            return false;
+        }
+        catch (Exception)
+        {
+            return true; // Timeout, permission denied or any other inconclusive error: keep the session.
+        }
+    }
 
     private static bool IsSameRunningProcess(SessionRecord record)
     {

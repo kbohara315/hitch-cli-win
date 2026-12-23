@@ -90,9 +90,18 @@ While a session is active, other processes running as the same Windows user can 
 hitch.exe status
 hitch.exe context
 hitch.exe capture -t <session-id> --tail 80
-hitch.exe send-keys -t <session-id> --wait 60 "dotnet test" Enter
+hitch.exe run -t <session-id> "dotnet test"
+hitch.exe send-keys -t <session-id> C-c
 hitch.exe kill <session-id>
 ```
+
+`run` types the command, presses Enter and waits 60 seconds by default (`--wait SECONDS` changes it). It never forces. It takes one command line with no newlines: join commands with `;` or `&&`, or run a script file. Without `-t`, it works only when exactly one session is live. It ends with a line such as `[hitch] finished, exit 1 · session 2 · /path`. Exit status is reported in Bash and zsh only; PowerShell and CMD show none, so check the output.
+
+If the user has a half-typed line in a session, every agent key is refused there, `C-c` included, and the user's text is left alone. Do not get around this with `--force`, `C-c` or `C-u`: ask the user or use another session. A busy refusal, while a command runs, shows that command and its last lines. Typeahead protection does not apply on Windows.
+
+Limits: text typed inside a nested shell, an ssh session or a REPL is not tracked, so `C-c` and `C-u` still go through while that program runs. Only Enter and Ctrl+C unlock half-typed input; Ctrl+U does not. Other Ctrl/Alt shortcuts and function keys also lock until Enter or Ctrl+C. After Ctrl+V or Ctrl+Q, the next key never unlocks. After a single-key shell prompt (`read -n1`, `read -q`, zsh spelling-correction prompts, or `rm *` confirmations), agent input is refused until Enter or Ctrl+C. Hitch reads keys, not the editor: Enter that only accepts a completion or history menu, ends bash's Alt+P/Alt+N history search and recalls a line without running it, or continues an incomplete command in fish, bash, or zsh, still counts as submitted. After a user's Ctrl+O, agent input is refused until Enter or Ctrl+C. In PSReadLine and cmd, clearing the line with Esc leaves the session marked as half-typed until Enter or Ctrl+C.
+
+Use `send-keys` for keys such as `C-c`, for restarting servers, and for answering a running program with `--force`. `send-keys --wait` accepts one submission unless `--force` is given; without `Enter` it reports `typed, not submitted`.
 
 Run `hitch.exe setup` for an explicit, confirmed installation of the PowerShell profiles and CMD wrapper. Setup backs up modified files and adds its wrapper directory to the user PATH; `hitch.exe setup --yes` skips only the confirmation prompt. The built-in `hitch.exe --skill` prints agent instructions. Install the agent skill separately with `hitch setup skill`.
 
@@ -106,10 +115,10 @@ hitch setup skill
 
 It writes the skill to `~/.claude/skills/hitch` (Claude Code) and `~/.agents/skills/hitch` (Codex and OpenCode), and backs up a different version it replaces. Restart the agent afterwards. Run it again after updating Hitch. `hitch --skill` prints the same text, whose source is the root `SKILL.md`.
 
-Windows keeps session metadata under `%LOCALAPPDATA%\Hitch\sessions`. Linux and macOS keep a socket and metadata in the session directory under `$XDG_RUNTIME_DIR` when it is set, otherwise in `${XDG_STATE_HOME:-~/.local/state}/hitch-cli-win/sessions`. Transcripts are held in memory (a 1 MB ring per session) and never written to disk. Active data is removed when the managed shell ends; dead session directories are pruned the next time Hitch lists sessions.
+Windows keeps session metadata under `%LOCALAPPDATA%\Hitch\sessions`. Linux and macOS keep a socket and metadata in the session directory under `$XDG_RUNTIME_DIR` when it is set, otherwise in `${XDG_STATE_HOME:-~/.local/state}/hitch-cli-win/sessions`. Transcripts are held in memory (a 1 MB ring per session) and never written to disk. Active data is removed when the managed shell ends. Read commands such as `context` and `status` never delete session data; stale session directories are cleaned up when a new session starts.
 
 ## Platform support
 
-Windows sessions use PowerShell or Command Prompt inside ConPTY. Linux and macOS sessions use an interactive child shell (`$SHELL`, falling back to Bash) on a pseudoterminal created by Hitch itself; terminal resize, Ctrl-C, session stop, same-user IPC, cwd markers, and process-group cleanup are supported. Session sockets are private to the current user. `hitch setup` adds a shell function to `~/.bashrc` and, for zsh users, `~/.zshrc`. Windows ARM64 is not supported.
+Windows sessions use PowerShell or Command Prompt inside ConPTY. Linux and macOS sessions use an interactive child shell (`$SHELL`, falling back to Bash) on a pseudoterminal created by Hitch itself; terminal resize, Ctrl-C, session stop, same-user IPC, cwd markers, and process-group cleanup are supported. Session sockets are private to the current user. `hitch setup` adds a shell function to `~/.bashrc` and, for zsh users, `~/.zshrc`. `run` reports completion reliably in Bash and zsh. Windows ARM64 is not supported.
 
 Scripts for comparing builds are in [benchmarks/](benchmarks/README.md).
